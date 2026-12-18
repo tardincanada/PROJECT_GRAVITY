@@ -1,0 +1,437 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace Gravity
+{
+    /// <summary>
+    /// Monta a cena sozinho (não precisa de nada na cena além de uma câmera), roda a simulação na GPU
+    /// e cuida da entrada no VR (Quest) e no monitor.
+    /// VR: o painel fica preso ao controle esquerdo e é operado pelo raio do controle direito (gatilho).
+    /// Grip em uma mão segura e move o universo; grip nas duas mãos aumenta ou diminui.
+    /// </summary>
+    public partial class GravityApp : MonoBehaviour
+    {
+        public enum Scenario { Isolated, Collision }
+
+        // ---------- Configuração ----------
+
+        /// <summary>Velocidades do tempo, em milhões de anos por segundo.</summary>
+        public static readonly float[] Speeds = { 0.3f, 1f, 3f, 10f, 30f, 100f, 300f };
+        public const int NormalSpeed = 3;                    // 10 milhões de anos por segundo
+        public static readonly int[] PrecisionBodies = { 32768, 65536, 131072 };
+        static readonly float[] PrecisionSoftening = { 0.6f, 0.5f, 0.4f };
+        public const float Dt = 0.5f;                        // passo da simulação, Myr
+        public const float UniverseRadius = 500f;            // modo 1: esfera de 1 milhão de anos-luz de diâmetro (kly)
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void Boot()
+        {
+            if (FindAnyObjectByType<GravityApp>() == null) new GameObject("Project Gravity").AddComponent<GravityApp>();
+        }
+
+        // ---------- Estado ----------
+
+        NBodySim _sim;
+        ParticleRenderer _particles;
+        Transform _rig, _universe, _boundary, _leftMarker, _rightMarker;
+        Camera _cam;
+        readonly AppInput _input = new AppInput();
+        Material _unlit;
+
+        Scenario _scenario = Scenario.Collision;
+        int _precision = 1;
+        int _speedIndex = NormalSpeed;
+        bool _paused;
+        bool _showBoundary = true;
+        string _error;
+
+        // ritmo da simulação: passos por quadro se ajustam ao que a GPU aguenta
+        float _stepBudget = 1f, _stepCredit, _debt;
+        float _effSpeed, _frameMsAvg;
+        int _lastSteps;
+
+        bool _vr, _centered, _initDone;
+        float _xrStartTime = -1f;
+
+        // segurar o universo
+        int _grabHands;                   // 0 nenhum, 1 esquerda, 2 direita, 3 as duas
+        Vector3 _grabOffPos; Quaternion _grabOffRot;
+        float _twoDist0, _twoScale0; Vector3 _twoMid0, _twoPos0;
+
+        // câmera do monitor (órbita)
+        float _yaw = 0f, _pitch = 15f, _camDist = 1.6f;
+
+        void Awake() => Init();
+
+        public void Init()
+        {
+            if (_initDone) return;
+            _initDone = true;
+            Application.runInBackground = true;
+            _unlit = new Material(Shader.Find("Gravity/Unlit"));
+            BuildRig();
+            BuildUniverse();
+            BuildHandMarkers();
+            BuildPanel();
+            if (!NBodySim.Supported) _error = Loc.T("Esta placa de vídeo não roda compute shaders.", "This graphics card cannot run compute shaders.");
+            else LoadScenario(_scenario);
+        }
+
+        void OnDestroy()
+        {
+            Application.onBeforeRender -= ApplyHeadPose;
+            _sim?.Dispose();
+        }
+
+        // ---------- Construção da cena ----------
+
+        void BuildRig()
+        {
+            _rig = new GameObject("Rig").transform;
+            _cam = Camera.main;
+            if (_cam == null)
+            {
+                var go = new GameObject("Main Camera") { tag = "MainCamera" };
+                _cam = go.AddComponent<Camera>();
+                go.AddComponent<AudioListener>();
+            }
+            _cam.transform.SetParent(_rig, false);
+            _cam.clearFlags = CameraClearFlags.SolidColor;
+            _cam.backgroundColor = new Color(0.004f, 0.004f, 0.012f);
+            _cam.nearClipPlane = 0.02f;
+            _cam.farClipPlane = 500f;
+            RenderSettings.skybox = null;
+        }
+
+        void BuildUniverse()
+        {
+            _universe = new GameObject("Universo").transform;
+            var pg = new GameObject("Corpos");
+            pg.transform.SetParent(_universe, false);
+            _particles = pg.AddComponent<ParticleRenderer>();
+
+            // esfera-limite do modo 1 (três círculos)
+            var b = new GameObject("Limite do universo");
+            _boundary = b.transform;
+            _boundary.SetParent(_universe, false);
+            var m = new Mesh { name = "Limite" };
+            var v = new List<Vector3>(); var c = new List<Color>(); var idx = new List<int>();
+            var col = new Color(0.12f, 0.2f, 0.38f);
+            for (int axis = 0; axis < 3; axis++)
+            {
+                int start = v.Count;
+                const int seg = 128;
+                for (int i = 0; i < seg; i++)
+                {
+                    float a = i * Mathf.PI * 2 / seg, x = Mathf.Cos(a) * UniverseRadius, y = Mathf.Sin(a) * UniverseRadius;
+                    v.Add(axis == 0 ? new Vector3(x, y, 0) : axis == 1 ? new Vector3(x, 0, y) : new Vector3(0, x, y));
+                    c.Add(col);
+                    idx.Add(start + i); idx.Add(start + (i + 1) % seg);
+                }
+            }
+            m.SetVertices(v); m.SetColors(c); m.SetIndices(idx, MeshTopology.Lines, 0);
+            b.AddComponent<MeshFilter>().sharedMesh = m;
+            b.AddComponent<MeshRenderer>().sharedMaterial = _unlit;
+        }
+
+        void BuildHandMarkers()
+        {
+            _leftMarker = MakeMarker("Mão esquerda", new Color(0.4f, 0.8f, 1f));
+            _rightMarker = MakeMarker("Mão direita", new Color(1f, 0.7f, 0.3f));
+        }
+
+        Transform MakeMarker(string name, Color c)
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(_rig, false);
+            go.AddComponent<MeshFilter>().sharedMesh = SphereMesh(c);
+            go.AddComponent<MeshRenderer>().sharedMaterial = _unlit;
+            go.transform.localScale = Vector3.one * 0.025f;
+            go.SetActive(false);
+            return go.transform;
+        }
+
+        /// <summary>Esfera simples com cor nos vértices (sem colisor, sem física).</summary>
+        static Mesh SphereMesh(Color c)
+        {
+            const int lat = 8, lon = 12;
+            var v = new List<Vector3>(); var col = new List<Color>(); var t = new List<int>();
+            for (int i = 0; i <= lat; i++)
+            {
+                float th = Mathf.PI * i / lat;
+                for (int j = 0; j <= lon; j++)
+                {
+                    float ph = 2 * Mathf.PI * j / lon;
+                    v.Add(new Vector3(Mathf.Sin(th) * Mathf.Cos(ph), Mathf.Cos(th), Mathf.Sin(th) * Mathf.Sin(ph)) * 0.5f);
+                    col.Add(c * (0.6f + 0.4f * Mathf.Cos(th * 0.5f)));
+                }
+            }
+            for (int i = 0; i < lat; i++)
+                for (int j = 0; j < lon; j++)
+                {
+                    int a = i * (lon + 1) + j, b = a + lon + 1;
+                    t.Add(a); t.Add(b); t.Add(a + 1); t.Add(a + 1); t.Add(b); t.Add(b + 1);
+                }
+            var m = new Mesh { name = "Esfera" };
+            m.SetVertices(v); m.SetColors(col); m.SetTriangles(t, 0);
+            return m;
+        }
+
+        // ---------- Cenários ----------
+
+        public void LoadScenario(Scenario sc)
+        {
+            _scenario = sc;
+            _sim?.Dispose();
+            _sim = null;
+            _error = null;
+            try
+            {
+                int n = PrecisionBodies[_precision];
+                var pos = new List<Vector4>(n); var vel = new List<Vector4>(n);
+                if (sc == Scenario.Isolated)
+                {
+                    var g = GalaxySpec.MilkyWayLike(n, 11);
+                    GalaxyBuilder.Add(g, pos, vel);
+                }
+                else
+                {
+                    var g1 = GalaxySpec.MilkyWayLike(n / 2, 21);
+                    var g2 = GalaxySpec.MilkyWayLike(n / 2, 37);
+                    // órbita quase parabólica, com passagem a ~40 mil anos-luz (no plano x-z)
+                    float M = g1.TotalMass + g2.TotalMass, d = 400f, rp = 40f;
+                    float vesc = Mathf.Sqrt(2f * Units.G * M / d), v = 0.95f * vesc;
+                    float vt = Mathf.Sqrt(2f * Units.G * M * rp) / d;
+                    float vr = -Mathf.Sqrt(Mathf.Max(0f, v * v - vt * vt));
+                    var rel = new Vector3(d, 0f, 0f); var relV = new Vector3(vr, 0f, vt);
+                    float f1 = g2.TotalMass / M, f2 = g1.TotalMass / M;
+                    g1.Position = -rel * f1; g1.Velocity = -relV * f1;
+                    g2.Position = rel * f2; g2.Velocity = relV * f2;
+                    // momento angular da órbita aponta para -y: a primeira gira junto (prógrada), a segunda inclinada
+                    g1.SpinAxis = Quaternion.Euler(20f, 0f, 0f) * Vector3.down;
+                    g2.SpinAxis = Quaternion.Euler(0f, 0f, 70f) * Vector3.down;
+                    GalaxyBuilder.Add(g1, pos, vel);
+                    GalaxyBuilder.Add(g2, pos, vel);
+                }
+                _sim = new NBodySim(pos, vel, PrecisionSoftening[_precision]);
+                _particles.Bind(_sim);
+                // primeira estimativa de passos por quadro (~4 bilhões de interações por quadro); depois se ajusta
+                _stepBudget = Mathf.Clamp(4e9f / ((float)_sim.Count * _sim.Count), 0.1f, 32f);
+                _stepCredit = 0f; _debt = 0f; _effSpeed = 0f;
+                ResetView();
+            }
+            catch (Exception e)
+            {
+                _error = e.Message;
+                Debug.LogException(e);
+            }
+        }
+
+        /// <summary>Escala e posição iniciais do universo (metros por mil anos-luz).</summary>
+        void ResetView()
+        {
+            float scale = _scenario == Scenario.Isolated ? 0.01f : 0.004f;
+            _universe.localScale = Vector3.one * scale;
+            _universe.rotation = Quaternion.identity;
+            if (_vr)
+            {
+                Vector3 head = new Vector3(0, 1.5f, 0); Quaternion hr = Quaternion.identity;
+                if (AppInput.HeadPose(out var hp, out var hq)) { head = _rig.TransformPoint(hp); hr = _rig.rotation * hq; }
+                var f = hr * Vector3.forward; f.y = 0; if (f.sqrMagnitude < 1e-4f) f = Vector3.forward; f.Normalize();
+                _universe.position = head + f * 1.1f - Vector3.up * 0.15f;
+                _universe.rotation = Quaternion.LookRotation(f, Vector3.up);
+            }
+            else
+            {
+                _universe.position = Vector3.zero;
+                _camDist = _scenario == Scenario.Isolated ? 1.3f : 2.4f;
+                _yaw = 0f; _pitch = 25f;
+            }
+        }
+
+        // ---------- Quadro ----------
+
+        void Update()
+        {
+            if (_universe == null) { enabled = false; return; }
+            bool wasVr = _vr;
+            _vr = AppInput.XRActive;
+            if (_vr && !wasVr)
+            {
+                _cam.ResetProjectionMatrix(); _cam.ResetAspect(); _cam.ResetWorldToCameraMatrix();
+                _cam.transform.localPosition = Vector3.zero; _cam.transform.localRotation = Quaternion.identity;
+                Application.onBeforeRender -= ApplyHeadPose; Application.onBeforeRender += ApplyHeadPose;
+                Debug.Log("[VR] modo VR ligado");
+            }
+            ApplyHeadPose();
+            if (_vr) { _input.UpdateXR(); HandleVR(); }
+            else HandleDesktop();
+
+            AdvanceSimulation(Time.unscaledDeltaTime);
+            _particles.Apply();
+            _boundary.gameObject.SetActive(_showBoundary);
+            PlacePanel();
+            DrawPanel();
+            LimitFrameRate();
+        }
+
+        void AdvanceSimulation(float frameDt)
+        {
+            frameDt = Mathf.Clamp(frameDt, 1e-4f, 0.1f);
+            float ms = frameDt * 1000f;
+            _frameMsAvg = _frameMsAvg <= 0f ? ms : Mathf.Lerp(_frameMsAvg, ms, 0.1f);
+            _lastSteps = 0;
+            if (_sim == null) return;
+            if (_paused) { _debt = 0f; _stepCredit = 0f; _effSpeed = Mathf.Lerp(_effSpeed, 0f, 0.2f); return; }
+
+            // quantos passos a GPU pode dar neste quadro (pode ser menos de um: um passo a cada alguns quadros)
+            _stepCredit = Mathf.Min(_stepCredit + _stepBudget, Mathf.Max(1f, _stepBudget));
+            _debt += Speeds[_speedIndex] * frameDt;
+            int want = Mathf.FloorToInt(_debt / Dt);
+            int n = Mathf.Min(want, Mathf.FloorToInt(_stepCredit));
+            if (n > 0)
+            {
+                _sim.Step(Dt, n);
+                _debt -= n * Dt;
+                _stepCredit -= n;
+            }
+            _debt = Mathf.Min(_debt, Dt * Mathf.Max(1f, _stepBudget));   // o que a GPU não alcança é descartado
+            _lastSteps = n;
+
+            // ajuste do orçamento pelo tempo de quadro (VR: o óculos manda; monitor: limite de 90 quadros)
+            float targetMs = 1000f / RefreshRate();
+            bool limited = want > n;
+            if (_frameMsAvg > targetMs * 1.25f) _stepBudget = Mathf.Max(0.05f, _stepBudget * 0.97f);
+            else if (limited && _frameMsAvg < targetMs * 1.05f) _stepBudget = Mathf.Min(64f, _stepBudget * 1.01f + 0.002f);
+
+            _effSpeed = Mathf.Lerp(_effSpeed, n * Dt / frameDt, 0.05f);
+        }
+
+        float RefreshRate()
+        {
+            if (_vr)
+            {
+                var displays = new List<UnityEngine.XR.XRDisplaySubsystem>();
+                SubsystemManager.GetSubsystems(displays);
+                foreach (var d in displays)
+                    if (d.running && d.TryGetDisplayRefreshRate(out float hz) && hz > 30f) return hz;
+                return 72f;
+            }
+            return 90f;
+        }
+
+        readonly System.Diagnostics.Stopwatch _frameClock = System.Diagnostics.Stopwatch.StartNew();
+
+        /// <summary>No monitor, no máximo 90 quadros por segundo (sem isso a placa roda no máximo à toa e esquenta).</summary>
+        void LimitFrameRate()
+        {
+            int fps = _vr ? -1 : 90;
+            if (Application.targetFrameRate != fps) Application.targetFrameRate = fps;
+            if (!_vr)
+            {
+                double left = 1000.0 / fps - _frameClock.Elapsed.TotalMilliseconds;
+                if (left >= 1.0) System.Threading.Thread.Sleep((int)left);
+            }
+            _frameClock.Restart();
+        }
+
+        // ---------- VR ----------
+
+        /// <summary>A câmera segue a cabeça (feito à mão: no Unity 6 com OpenXR a câmera não é rastreada sozinha).</summary>
+        void ApplyHeadPose()
+        {
+            if (!_vr || _cam == null) return;
+            if (!AppInput.HeadPose(out var p, out var q)) return;
+            _cam.transform.localPosition = p;
+            _cam.transform.localRotation = q;
+        }
+
+        void HandleVR()
+        {
+            if (_xrStartTime < 0f) _xrStartTime = Time.time;
+            if (!_centered && Time.time - _xrStartTime > 0.5f && AppInput.HeadPose(out _, out _)) { ResetView(); _centered = true; }
+
+            var L = _input.Left; var R = _input.Right;
+            _leftMarker.gameObject.SetActive(L.Valid);
+            _rightMarker.gameObject.SetActive(R.Valid);
+            if (L.Valid) _leftMarker.localPosition = L.Position;
+            if (R.Valid) _rightMarker.localPosition = R.Position;
+
+            VRPointer(R);
+            HandleGrab(L, R);
+        }
+
+        void HandleGrab(AppInput.Hand L, AppInput.Hand R)
+        {
+            // o grip direito não conta enquanto o raio está no painel
+            bool lg = L.Valid && L.Grip, rg = R.Valid && R.Grip && !(_panel.PointerValid && !_grabbingRight);
+            int hands = (lg ? 1 : 0) | (rg ? 2 : 0);
+            Vector3 lp = _rig.TransformPoint(L.Position), rp = _rig.TransformPoint(R.Position);
+            Quaternion lq = _rig.rotation * L.Rotation, rq = _rig.rotation * R.Rotation;
+
+            if (hands != _grabHands)
+            {
+                _grabHands = hands;
+                _grabbingRight = (hands & 2) != 0;
+                if (hands == 1 || hands == 2)
+                {
+                    var hp = hands == 1 ? lp : rp; var hq = hands == 1 ? lq : rq;
+                    _grabOffRot = Quaternion.Inverse(hq) * _universe.rotation;
+                    _grabOffPos = Quaternion.Inverse(hq) * (_universe.position - hp);
+                }
+                else if (hands == 3)
+                {
+                    _twoDist0 = Mathf.Max(0.02f, Vector3.Distance(lp, rp));
+                    _twoScale0 = _universe.localScale.x;
+                    _twoMid0 = (lp + rp) * 0.5f;
+                    _twoPos0 = _universe.position;
+                }
+            }
+
+            if (hands == 1 || hands == 2)
+            {
+                var hp = hands == 1 ? lp : rp; var hq = hands == 1 ? lq : rq;
+                _universe.SetPositionAndRotation(hp + hq * _grabOffPos, hq * _grabOffRot);
+            }
+            else if (hands == 3)
+            {
+                float k = Mathf.Max(0.02f, Vector3.Distance(lp, rp)) / _twoDist0;
+                float s = Mathf.Clamp(_twoScale0 * k, 1e-5f, 0.2f);
+                k = s / _twoScale0;
+                var mid = (lp + rp) * 0.5f;
+                _universe.localScale = Vector3.one * s;
+                _universe.position = mid + (_twoPos0 - _twoMid0) * k;
+            }
+        }
+
+        bool _grabbingRight;
+
+        // ---------- Monitor ----------
+
+        void HandleDesktop()
+        {
+            _leftMarker.gameObject.SetActive(false);
+            _rightMarker.gameObject.SetActive(false);
+            bool rotate = DesktopPointer();
+            var drag = rotate ? AppInput.MouseDrag(0) : Vector2.zero;
+            drag += AppInput.MouseDrag(1);
+            _yaw += drag.x * 0.25f;
+            _pitch = Mathf.Clamp(_pitch - drag.y * 0.25f, -89f, 89f);
+            float sc = AppInput.MouseScroll();
+            if (Mathf.Abs(sc) > 0.01f) _camDist = Mathf.Clamp(_camDist * Mathf.Pow(0.88f, sc), 0.05f, 50f);
+
+            if (AppInput.KeyDown(AppInput.K.Pause)) _paused = !_paused;
+            if (AppInput.KeyDown(AppInput.K.Faster)) _speedIndex = Mathf.Min(Speeds.Length - 1, _speedIndex + 1);
+            if (AppInput.KeyDown(AppInput.K.Slower)) _speedIndex = Mathf.Max(0, _speedIndex - 1);
+            if (AppInput.KeyDown(AppInput.K.Normal)) { _speedIndex = NormalSpeed; _paused = false; }
+            if (AppInput.KeyDown(AppInput.K.Panel)) _panelVisible = !_panelVisible;
+            if (AppInput.KeyDown(AppInput.K.Restart)) LoadScenario(_scenario);
+
+            var rot = Quaternion.Euler(_pitch, _yaw, 0f);
+            _rig.position = Vector3.zero; _rig.rotation = Quaternion.identity;
+            _cam.transform.localRotation = rot;
+            _cam.transform.localPosition = _universe.position - rot * Vector3.forward * _camDist;
+        }
+    }
+}

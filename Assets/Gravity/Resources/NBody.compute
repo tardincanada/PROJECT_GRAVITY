@@ -1,0 +1,87 @@
+// Gravidade de N corpos por soma direta (cada corpo sente todos os outros), em blocos de 256 na memória
+// compartilhada da GPU. Integração leapfrog "kick-drift-kick" (conserva bem a energia em órbitas longas).
+// Unidades: kly, Myr, 10^10 Msol. Pos = (x, y, z, massa); Vel = (vx, vy, vz, tipo + aleatório); Acc = (ax, ay, az, potencial).
+
+#pragma kernel Accel
+#pragma kernel KickDrift
+#pragma kernel Kick
+#pragma kernel Potential
+
+#define TILE 256
+
+RWStructuredBuffer<float4> _Pos;
+RWStructuredBuffer<float4> _Vel;
+RWStructuredBuffer<float4> _Acc;
+
+uint _N;        // múltiplo de TILE (o resto é preenchido com massa zero)
+float _Eps2;    // amolecimento² (kly²): evita forças infinitas em encontros muito próximos
+float _G;
+float _Dt;      // passo em Myr
+
+groupshared float4 sh[TILE];
+
+[numthreads(TILE, 1, 1)]
+void Accel(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    float3 p = _Pos[id.x].xyz;
+    float3 a = 0;
+    for (uint t = 0; t < _N; t += TILE)
+    {
+        sh[gi] = _Pos[t + gi];
+        GroupMemoryBarrierWithGroupSync();
+        [unroll(16)]
+        for (uint j = 0; j < TILE; j++)
+        {
+            float4 q = sh[j];
+            float3 d = q.xyz - p;
+            float inv = rsqrt(dot(d, d) + _Eps2);
+            a += d * (q.w * inv * inv * inv);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    _Acc[id.x] = float4(a * _G, 0);
+}
+
+[numthreads(TILE, 1, 1)]
+void KickDrift(uint3 id : SV_DispatchThreadID)
+{
+    float4 v = _Vel[id.x];
+    if (v.w < 0) return;
+    v.xyz += _Acc[id.x].xyz * (0.5 * _Dt);
+    _Vel[id.x] = v;
+    float4 p = _Pos[id.x];
+    p.xyz += v.xyz * _Dt;
+    _Pos[id.x] = p;
+}
+
+[numthreads(TILE, 1, 1)]
+void Kick(uint3 id : SV_DispatchThreadID)
+{
+    float4 v = _Vel[id.x];
+    if (v.w < 0) return;
+    v.xyz += _Acc[id.x].xyz * (0.5 * _Dt);
+    _Vel[id.x] = v;
+}
+
+// Potencial de cada corpo (só para os testes de energia): Acc.w = -G Σ m_j / sqrt(r² + ε²), sem o próprio corpo.
+[numthreads(TILE, 1, 1)]
+void Potential(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
+{
+    float3 p = _Pos[id.x].xyz;
+    float phi = 0;
+    for (uint t = 0; t < _N; t += TILE)
+    {
+        sh[gi] = _Pos[t + gi];
+        GroupMemoryBarrierWithGroupSync();
+        for (uint j = 0; j < TILE; j++)
+        {
+            float4 q = sh[j];
+            float3 d = q.xyz - p;
+            phi -= q.w * rsqrt(dot(d, d) + _Eps2);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    phi += _Pos[id.x].w * rsqrt(_Eps2);
+    float4 a = _Acc[id.x];
+    _Acc[id.x] = float4(a.xyz, phi * _G);
+}
