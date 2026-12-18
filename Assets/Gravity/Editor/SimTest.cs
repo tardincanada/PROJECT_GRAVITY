@@ -34,6 +34,7 @@ namespace Gravity
             try
             {
                 Log($"GPU: {SystemInfo.graphicsDeviceName} ({SystemInfo.graphicsDeviceType}), compute: {SystemInfo.supportsComputeShaders}");
+                if (only.Contains("diag")) Diag();
                 if (only == "" || only.Contains("bench")) Benchmark();
                 if (only == "" || only.Contains("iso")) { if (!Isolated()) code = 1; }
                 if (only == "" || only.Contains("col")) Collision(outDir);
@@ -57,6 +58,33 @@ namespace Gravity
         }
 
         static void Sync(NBodySim sim) { var one = new Vector4[1]; sim.Pos.GetData(one, 0, 0, 1); }
+
+        /// <summary>Compara a aceleração da GPU com a soma direta na CPU para alguns corpos.</summary>
+        static void Diag()
+        {
+            using var sim = MakeIsolated(8192, 0.5f);
+            void Check(string when)
+            {
+                var p = new Vector4[sim.Count]; var a = new Vector4[sim.Count];
+                sim.Pos.GetData(p); sim.Acc.GetData(a);
+                for (int s = 0; s < 3; s++)
+                {
+                    int i = s * 2999;
+                    double ax = 0, ay = 0, az = 0;
+                    for (int j = 0; j < sim.Count; j++)
+                    {
+                        double dx = p[j].x - p[i].x, dy = p[j].y - p[i].y, dz = p[j].z - p[i].z;
+                        double r2 = dx * dx + dy * dy + dz * dz + 0.25, inv = 1 / Math.Sqrt(r2);
+                        double f = p[j].w * inv * inv * inv * Units.G;
+                        ax += dx * f; ay += dy * f; az += dz * f;
+                    }
+                    Log($"diag {when} i={i}: GPU a=({a[i].x:0.0000},{a[i].y:0.0000},{a[i].z:0.0000}) CPU a=({ax:0.0000},{ay:0.0000},{az:0.0000})");
+                }
+            }
+            Check("inicio");
+            sim.Step(GravityApp.Dt, 1); Check("1 passo");
+            sim.Energy(out _, out _); sim.Step(GravityApp.Dt, 1); Check("depois da energia");
+        }
 
         static void Benchmark()
         {
@@ -148,7 +176,7 @@ namespace Gravity
                     int target = Mathf.RoundToInt(t / GravityApp.Dt);
                     while (done < target) { int n = Math.Min(100, target - done); app.TestStep(n); done += n; Sync(app.Sim); }
                     string f = Path.Combine(outDir, $"colisao_{t:0000}Myr.png");
-                    app.TestRender(f, 1600, 900, 0f, 35f, 3.2f, t == 0 || t == 600);
+                    app.TestRender(f, 1600, 900, 0f, 35f, 1.7f, t == 0 || t == 600);
                     Log($"foto: {f}");
                 }
                 Loc.Lang = Loc.En;

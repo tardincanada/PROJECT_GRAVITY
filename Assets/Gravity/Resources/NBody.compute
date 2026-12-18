@@ -29,7 +29,7 @@ void Accel(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
     {
         sh[gi] = _Pos[t + gi];
         GroupMemoryBarrierWithGroupSync();
-        [unroll(16)]
+        [loop]
         for (uint j = 0; j < TILE; j++)
         {
             float4 q = sh[j];

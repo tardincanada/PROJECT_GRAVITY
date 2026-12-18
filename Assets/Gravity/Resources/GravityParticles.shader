@@ -67,7 +67,7 @@ Shader "Gravity/Particles"
                 float size = _StarSize * (dark ? 2.5 : (type > 1.5 ? 0.8 : 1.0));
                 float r0 = size * scale;
                 float rad = max(r0, dist * _MinAngle);
-                float dim = r0 / rad; dim *= dim;   // aumentado de longe, o brilho se espalha (mesmo fluxo)
+                float dim = r0 / rad;   // aumentado de longe, o brilho se espalha (um pouco menos que o fluxo, para as caudas continuarem visíveis)
 
                 float3 right = UNITY_MATRIX_V[0].xyz;
                 float3 up = UNITY_MATRIX_V[1].xyz;

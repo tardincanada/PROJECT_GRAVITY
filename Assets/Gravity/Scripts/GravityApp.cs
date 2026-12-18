@@ -245,7 +245,7 @@ namespace Gravity
             else
             {
                 _universe.position = Vector3.zero;
-                _camDist = _scenario == Scenario.Isolated ? 1.3f : 2.4f;
+                _camDist = _scenario == Scenario.Isolated ? 1.3f : 1.7f;
                 _yaw = 0f; _pitch = 25f;
             }
         }

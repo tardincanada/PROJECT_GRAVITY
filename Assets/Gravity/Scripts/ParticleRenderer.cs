@@ -15,7 +15,7 @@ namespace Gravity
 
         public float StarSize = 0.35f;     // kly
         public float MinAngle = 0.0011f;   // ~0,06° (um pouco mais que um pixel do Quest 3)
-        public float Brightness = 0.55f;
+        public float Brightness = 0.4f;
         public bool ShowDark;
 
         public void Bind(NBodySim sim)
