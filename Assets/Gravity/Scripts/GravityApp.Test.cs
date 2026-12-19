@@ -13,6 +13,7 @@ namespace Gravity
         public bool TestLogScale { get => _particles.LogScale; set => _particles.LogScale = value; }
         public bool TestDust { get => _particles.ShowDust; set => _particles.ShowDust = value; }
         public void TestTab(int tab) => _tab = (Tab)tab;
+        public bool TestVoxels { get => _voxelView; set => _voxelView = value; }
         public void TestTool(Tool t) => _tool = t;
 
         /// <summary>Avança até o tempo dado (Myr), com o passo escolhido como no jogo (Courant lido a cada 10 passos).</summary>

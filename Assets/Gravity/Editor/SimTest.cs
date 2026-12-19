@@ -51,6 +51,7 @@ namespace Gravity
                 if (All("arvore")) { if (!TreeTest()) code = 1; }
                 if (All("grupo")) ClusterTest();
                 if (All("sandbox")) { if (!SandboxTest()) code = 1; }
+                if (All("voxels")) VoxelTest();
             }
             catch (Exception e)
             {
@@ -436,6 +437,48 @@ namespace Gravity
                 if (go != null) UnityEngine.Object.DestroyImmediate(go);
             }
             return ok;
+        }
+
+        /// <summary>Modo voxels: fotos da galáxia (natural, de lado e de cima), da colisão e de uma camada; tempo de quadro.</summary>
+        static void VoxelTest()
+        {
+            var go = new GameObject("Teste voxels");
+            GravityApp app = null;
+            try
+            {
+                app = go.AddComponent<GravityApp>();
+                app.Init();
+                Loc.Lang = Loc.Pt;
+                app.Precision = 1;
+                app.LoadScenario(GravityApp.Scenario.Isolated);
+                app.TestAdvanceTo(200);
+                Sync(app.Sim);
+                app.TestVoxels = true;
+                app.TestTab(1);
+                var sw = Stopwatch.StartNew();
+                app.TestRender(Path.Combine(_outDir, "voxels_galaxia_cima.png"), 1600, 900, 0f, 70f, 1.3f, true);
+                Log($"voxels: primeira foto em {sw.Elapsed.TotalMilliseconds:0} ms (inclui leitura)");
+                sw.Restart();
+                for (int i = 0; i < 5; i++) app.TestRender(Path.Combine(_outDir, "voxels_galaxia_lado.png"), 1600, 900, 0f, 3f, 1.1f, false);
+                Log($"voxels: {sw.Elapsed.TotalMilliseconds / 5:0} ms por foto 1600×900 (com leitura do quadro)");
+                app.TestVoxels = false;
+                app.TestRender(Path.Combine(_outDir, "particulas_galaxia_lado.png"), 1600, 900, 0f, 3f, 1.1f, false);
+                app.TestVoxels = true;
+                app.TestLayer = Layer.Temperature;
+                app.TestRender(Path.Combine(_outDir, "voxels_temperatura.png"), 1600, 900, 0f, 70f, 1.3f, true);
+                app.TestLayer = Layer.Normal;
+                app.LoadScenario(GravityApp.Scenario.Collision);
+                app.TestAdvanceTo(600);
+                Sync(app.Sim);
+                app.TestRender(Path.Combine(_outDir, "voxels_colisao_600Myr.png"), 1600, 900, 0f, 35f, 1.7f, false);
+                Log("fotos: voxels_galaxia_cima/lado, particulas_galaxia_lado, voxels_temperatura, voxels_colisao_600Myr");
+            }
+            finally
+            {
+                app?.Sim?.Dispose();
+                foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
         }
 
         static void BHDiag()

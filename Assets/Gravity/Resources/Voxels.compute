@@ -1,0 +1,217 @@
+// Modo voxels: grade esparsa de blocos 4×4×4. Uma grade grossa de 64³ blocos cobre a caixa; só os blocos que
+// têm matéria recebem lugar no "estoque" (até _MaxBricks). Cada voxel guarda 8 canais em ponto fixo:
+// 0-2 luz das estrelas (RGB), 3 massa de gás, 4 poeira (massa × metalicidade), 5 matéria escura,
+// 6 Σ massa × valor da camada, 7 Σ massa da camada (para médias e densidades).
+
+#pragma kernel VClear
+#pragma kernel VMark
+#pragma kernel VCopy
+#pragma kernel ScanBlocks
+#pragma kernel ScanSums
+#pragma kernel ScanAdd
+#pragma kernel VAssign
+#pragma kernel VClearPool
+#pragma kernel VDeposit
+
+#define THREADS 256
+#define BLOCK 1024
+#define GRID 64
+#define CH 8
+
+RWStructuredBuffer<float4> _Pos;
+RWStructuredBuffer<float4> _Vel;
+RWStructuredBuffer<float4> _GasExtra;
+RWStructuredBuffer<float> _LayerValue;
+RWStructuredBuffer<uint> _Occ;        // 64³: 1 se o bloco tem matéria
+RWStructuredBuffer<uint> _BrickMap;   // 64³: índice do bloco no estoque + 1 (0 = vazio)
+RWStructuredBuffer<uint> _BlockSums;
+RWStructuredBuffer<uint> _Pool;       // estoque: bloco × 64 voxels × 8 canais
+
+uint _N;
+uint _NGas;
+uint _MaxBricks;
+float3 _BoxMin;
+float _BoxSize;
+float _Scale;        // ponto fixo por unidade de massa
+int _Layer;          // 0 natural; 1..6 camadas
+float _RangeMin, _RangeMax, _LogScale;   // faixa de cores da camada (como no desenho por partículas)
+uint _ScanCount;     // 64³
+uint _NumBlocks;     // 64³ / 1024
+
+groupshared uint shScan[BLOCK];
+
+// voxel inteiro (0 a 255 por eixo) do ponto; false se fora da caixa
+bool VoxelOf(float3 p, out int3 v)
+{
+    float3 q = (p - _BoxMin) / _BoxSize * (GRID * 4);
+    v = (int3)floor(q);
+    return all(q >= 0) && all(q < GRID * 4);
+}
+
+bool CellOfVoxel(int3 v, out uint brick, out uint voxel)
+{
+    brick = 0; voxel = 0;
+    if (any(v < 0) || any(v >= GRID * 4)) return false;
+    uint3 b = (uint3)v >> 2;
+    uint3 l = (uint3)v & 3;
+    brick = (b.z * GRID + b.y) * GRID + b.x;
+    voxel = (l.z * 4 + l.y) * 4 + l.x;
+    return true;
+}
+
+[numthreads(THREADS, 1, 1)]
+void VClear(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < _ScanCount) _Occ[id.x] = 0;
+}
+
+[numthreads(THREADS, 1, 1)]
+void VMark(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _N) return;
+    float4 v = _Vel[i];
+    float4 p = _Pos[i];
+    if (v.w < 0 || p.w <= 0) return;
+    bool dark = floor(v.w) < 0.5;
+    if (dark && _Layer != 2 && _Layer != 3) return;   // matéria escura só aparece nas camadas de densidade escura e total
+    // cada corpo se espalha pelos 27 voxels em volta (desenho mais suave): marca os blocos de todos eles
+    int3 v0;
+    if (!VoxelOf(p.xyz, v0)) return;
+    for (int dz = -1; dz <= 1; dz++)
+    for (int dy = -1; dy <= 1; dy++)
+    for (int dx = -1; dx <= 1; dx++)
+    {
+        uint b, vx;
+        if (CellOfVoxel(v0 + int3(dx, dy, dz), b, vx)) _Occ[b] = 1;
+    }
+}
+
+[numthreads(THREADS, 1, 1)]
+void VCopy(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < _ScanCount) _BrickMap[id.x] = _Occ[id.x];
+}
+
+[numthreads(BLOCK, 1, 1)]
+void ScanBlocks(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint idx = gid.x * BLOCK + gi;
+    uint v = _BrickMap[idx];
+    shScan[gi] = v;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint off = 1; off < BLOCK; off <<= 1)
+    {
+        uint add = gi >= off ? shScan[gi - off] : 0;
+        GroupMemoryBarrierWithGroupSync();
+        shScan[gi] += add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    _BrickMap[idx] = shScan[gi] - v;
+    if (gi == BLOCK - 1) _BlockSums[gid.x] = shScan[gi];
+}
+
+[numthreads(BLOCK, 1, 1)]
+void ScanSums(uint gi : SV_GroupIndex)
+{
+    uint v = gi < _NumBlocks ? _BlockSums[gi] : 0;
+    shScan[gi] = v;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint off = 1; off < BLOCK; off <<= 1)
+    {
+        uint add = gi >= off ? shScan[gi - off] : 0;
+        GroupMemoryBarrierWithGroupSync();
+        shScan[gi] += add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gi < _NumBlocks) _BlockSums[gi] = shScan[gi] - v;
+}
+
+[numthreads(BLOCK, 1, 1)]
+void ScanAdd(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    _BrickMap[gid.x * BLOCK + gi] += _BlockSums[gid.x];
+}
+
+[numthreads(THREADS, 1, 1)]
+void VAssign(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _ScanCount) return;
+    uint k = _BrickMap[i];
+    _BrickMap[i] = (_Occ[i] != 0 && k < _MaxBricks) ? k + 1 : 0;   // além do estoque: fica vazio
+}
+
+[numthreads(THREADS, 1, 1)]
+void VClearPool(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < _MaxBricks * 64 * CH) _Pool[id.x] = 0;
+}
+
+// soma o valor nos 27 voxels em volta de v0, com pesos 1, 1/2, 1/4, 1/8 (centro, faces, arestas, cantos; total 8)
+void Add(int3 v0, uint ch, float value)
+{
+    for (int dz = -1; dz <= 1; dz++)
+    for (int dy = -1; dy <= 1; dy++)
+    for (int dx = -1; dx <= 1; dx++)
+    {
+        uint brick, vx;
+        if (!CellOfVoxel(v0 + int3(dx, dy, dz), brick, vx)) continue;
+        uint b = _BrickMap[brick];
+        if (b == 0) continue;
+        float w = exp2(-(float)(abs(dx) + abs(dy) + abs(dz))) / 8.0;
+        uint u = (uint)max(0, value * w * _Scale + 0.5);
+        if (u > 0) InterlockedAdd(_Pool[((b - 1) * 64 + vx) * CH + ch], u);
+    }
+}
+
+[numthreads(THREADS, 1, 1)]
+void VDeposit(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _N) return;
+    float4 v = _Vel[i];
+    float4 p = _Pos[i];
+    if (v.w < 0 || p.w <= 0) return;
+    int3 v0;
+    if (!VoxelOf(p.xyz, v0)) return;
+    float type = floor(v.w);
+    float rnd = frac(v.w);
+    float m = p.w;
+    bool dark = type < 0.5;
+    bool gas = i < _NGas && type > 2.5 && type < 3.5;
+    if (dark) Add(v0, 5, m);
+    else if (gas)
+    {
+        Add(v0, 3, m);
+        Add(v0, 4, m * _GasExtra[i].x);
+    }
+    else
+    {
+        // luz das estrelas pela cor do tipo (mesmas cores do desenho por partículas)
+        float3 c;
+        if (type > 5.5) c = float3(0.6, 0.4, 1.0) * 0.2;
+        else if (type > 4.5) c = float3(1.0, 0.85, 0.55) * 4.0;
+        else if (type > 3.5) c = float3(0.6, 0.8, 1.0) * 1.3;
+        else if (type > 1.5) c = lerp(float3(1.0, 0.72, 0.45), float3(1.0, 0.85, 0.62), rnd);
+        else c = rnd < 0.35 ? float3(0.55, 0.70, 1.0) : (rnd < 0.8 ? float3(0.95, 0.93, 0.88) : float3(1.0, 0.78, 0.55));
+        Add(v0, 0, m * c.r); Add(v0, 1, m * c.g); Add(v0, 2, m * c.b);
+    }
+    if (_Layer > 0)
+    {
+        bool counts = _Layer == 2 ? dark : (_Layer == 3 ? true : !dark);
+        float val = _LayerValue[i];
+        if (counts && (val >= 0 || _Layer <= 3))
+        {
+            Add(v0, 7, m);
+            if (_Layer > 3)
+            {
+                // guarda a posição do valor na barra de cores (0 a 1), média ponderada pela massa
+                float t = _LogScale > 0.5
+                    ? (log10(max(val, 1e-30)) - log10(_RangeMin)) / (log10(_RangeMax) - log10(_RangeMin))
+                    : (val - _RangeMin) / (_RangeMax - _RangeMin);
+                Add(v0, 6, m * saturate(t));
+            }
+        }
+    }
+}

@@ -43,6 +43,8 @@ namespace Gravity
         NBodySim _sim;
         LayerField _layers;
         DustField _dust;
+        VoxelField _voxels;
+        bool _voxelView;
         float _dt = Dt;
         ParticleRenderer _particles;
         Transform _rig, _universe, _boundary, _leftMarker, _rightMarker;
@@ -86,7 +88,7 @@ namespace Gravity
             BuildHandMarkers();
             BuildPanel();
             BuildSandboxVisuals();
-            if (NBodySim.Supported) { _layers = new LayerField(); _dust = new DustField(); _particles.Dust = _dust; }
+            if (NBodySim.Supported) { _layers = new LayerField(); _dust = new DustField(); _particles.Dust = _dust; _voxels = new VoxelField(_universe); }
             if (!NBodySim.Supported) _error = Loc.T("Esta placa de vídeo não roda compute shaders.", "This graphics card cannot run compute shaders.");
             else LoadScenario(_scenario);
         }
@@ -97,6 +99,7 @@ namespace Gravity
             _sim?.Dispose();
             _layers?.Dispose();
             _dust?.Dispose();
+            _voxels?.Dispose();
         }
 
         // ---------- Construção da cena ----------
@@ -208,6 +211,11 @@ namespace Gravity
                 _boundary.localScale = Vector3.one * (LargeMode ? UniverseRadiusLarge / UniverseRadius : 1f);
                 // grade de poeira em volta da região onde está o gás
                 _dust?.SetBox(Vector3.zero, sc == Scenario.Collision ? 400f : 160f);
+                if (_voxels != null)
+                {
+                    _voxels.BoxCenter = Vector3.zero;
+                    _voxels.BoxSize = (sc == Scenario.Cluster || sc == Scenario.SandboxLarge) ? 10000f : (sc == Scenario.Isolated || sc == Scenario.Primordial) ? 200f : 600f;
+                }
                 _sim.UseTree = _sim.Count >= 131072;   // a partir daí a árvore já é mais rápida que a soma direta
                 _particles.Bind(_sim, _layers);
                 _dt = Dt;
@@ -411,7 +419,11 @@ namespace Gravity
         void UpdateLayer()
         {
             if (_sim != null && _layers != null && _particles.Layer != Layer.Normal) _layers.Compute(_sim, _particles.Layer, 2f);
-            if (_sim != null && _dust != null && _particles.ShowDust && _particles.Layer == Layer.Normal) _dust.Compute(_sim);
+            if (_sim != null && _dust != null && _particles.ShowDust && _particles.Layer == Layer.Normal && !_voxelView) _dust.Compute(_sim);
+            bool vox = _voxelView && _sim != null && _voxels != null;
+            if (vox) _voxels.Compute(_sim, _layers.Values, _particles.Layer, _particles.LogScale);
+            if (_voxels != null) _voxels.Visible = vox;
+            _particles.gameObject.SetActive(!vox);
             _particles.Apply();
         }
 

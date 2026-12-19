@@ -64,8 +64,14 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - VR: o gatilho direito marca o lugar na ponta do controle; arrastando, a seta mostra onde o objeto estará em 100 milhões de anos (o painel mostra a velocidade em km/s); soltar cria. A inclinação do controle define o eixo de rotação. Monitor: o mesmo com o mouse.
 - Aquecimento por supernova e por buraco negro limitado a ~100 milhões de K por partícula.
 
+## Marco 7: modo voxels (opcional)
+
+- Aba Camadas → Desenho: Partículas (padrão) ou Voxels.
+- Grade esparsa: 64³ blocos de 4×4×4 voxels (256³ efetivos), só os blocos com matéria recebem lugar (até 32 mil blocos). Cada corpo se espalha pelos 27 voxels em volta.
+- Ray marching no próprio VR: pula blocos vazios de uma vez e para quando o raio fica opaco (~30 ms por quadro de 1600×900 na RTX 4080, incluindo a leitura do quadro no teste).
+- Natural: luz das estrelas, brilho rosado do gás e poeira (massa de metais) que apaga e avermelha; camadas: cor da barra da camada e opacidade pela densidade. Brilho e opacidade ajustáveis no painel.
+
 ## Próximos marcos
 
-7. Modo voxels (opcional): grade adaptativa de blocos 4×4×4 só onde há matéria, brilho e opacidade por camada, ray marching.
 8. Modo buraco negro de perto: lente gravitacional sobre estrelas de fundo, disco de acreção, horizonte de eventos, redshift gravitacional e Doppler.
 9. Faixas do espectro, do infravermelho aos raios X.

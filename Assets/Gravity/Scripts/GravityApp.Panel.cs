@@ -15,7 +15,7 @@ namespace Gravity
         GameObject _rayGo;
         Transform _cursor;   // ponto onde o raio toca o painel (VR)
 
-        const float PanelW = 100f, PanelH = 188f;
+        const float PanelW = 100f, PanelH = 196f;
 
         void BuildPanel()
         {
@@ -269,6 +269,24 @@ namespace Gravity
                 if (p.Button(r, LayerField.Name(l), _particles.Layer == l, 2.5f)) _particles.Layer = l;
             }
             y += 34f;
+
+            p.Text(new Rect(x, y, w, 5), Loc.T("Desenho", "Rendering"), 3f, UiPanel.TextDim);
+            y += 5.5f;
+            if (p.Button(new Rect(x, y, hw, 8), Loc.T("Partículas", "Particles"), !_voxelView, 2.8f)) _voxelView = false;
+            if (p.Button(new Rect(x + hw + 2f, y, hw, 8), Loc.T("Voxels", "Voxels"), _voxelView, 2.8f)) _voxelView = true;
+            y += 10f;
+            if (_voxelView && _voxels != null)
+            {
+                float qw = (w - 3 * 2f) / 4f;
+                p.Text(new Rect(x, y, qw * 2, 8), Loc.T("Brilho", "Brightness"), 2.6f, UiPanel.TextDim);
+                if (p.Button(new Rect(x + qw * 2 + 4f, y, qw, 8), "-", false, 4f)) _voxels.Brightness /= 1.5f;
+                if (p.Button(new Rect(x + qw * 3 + 6f, y, qw, 8), "+", false, 4f)) _voxels.Brightness *= 1.5f;
+                y += 9.5f;
+                p.Text(new Rect(x, y, qw * 2, 8), Loc.T("Opacidade", "Opacity"), 2.6f, UiPanel.TextDim);
+                if (p.Button(new Rect(x + qw * 2 + 4f, y, qw, 8), "-", false, 4f)) _voxels.Opacity /= 1.5f;
+                if (p.Button(new Rect(x + qw * 3 + 6f, y, qw, 8), "+", false, 4f)) _voxels.Opacity *= 1.5f;
+                y += 10f;
+            }
 
             p.Text(new Rect(x, y, w, 5), Loc.T("Escala", "Scale"), 3f, UiPanel.TextDim);
             y += 5.5f;
