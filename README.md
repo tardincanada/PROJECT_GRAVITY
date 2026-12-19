@@ -35,9 +35,16 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - Cenários: galáxia e colisão agora com disco de gás; nuvem de gás primordial num halo de matéria escura, que esfria e forma um disco girando.
 - Camadas (aba no painel): densidade visível, escura e total, velocidade em relação ao centro, temperatura; escala linear ou logarítmica, com legenda.
 
+## Marco 3: supernovas, metais, aglomerados globulares e poeira
+
+- Estrelas nascidas do gás explodem 10 milhões de anos depois (1 supernova por 100 Msol): energia e metais vão para o gás vizinho, que fica 30 milhões de anos sem esfriar. As explosões seguram a formação de estrelas.
+- Metalicidade por partícula de gás e estrela nova; resfriamento extra pelos metais.
+- Aglomerados globulares: no gás muito denso (mais de ~30 átomos de H por cm³), 3% das estrelas nascem como aglomerado (um corpo dourado).
+- Poeira: massa de metais do gás numa grade 3D de 128³; as estrelas atrás dela ficam mais fracas e avermelhadas (τ ≈ N_H · Z / 1,96·10²¹ cm⁻²).
+- Camada de metalicidade.
+
 ## Próximos marcos
 
-3. Supernovas, metalicidade, aglomerados globulares; poeira e opacidade.
 4. Buracos negros na simulação (acreção, fusões, energia devolvida).
 5. Modos de 1 e 50 milhões de anos-luz; gravidade por árvore (grupos distantes como uma unidade) e passos de tempo individuais (corpos rápidos atualizados mais vezes).
 6. Sandbox: espaço vazio e posicionamento de galáxias, aglomerados, buracos negros e gás.

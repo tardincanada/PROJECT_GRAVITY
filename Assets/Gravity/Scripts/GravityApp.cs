@@ -35,6 +35,7 @@ namespace Gravity
 
         NBodySim _sim;
         LayerField _layers;
+        DustField _dust;
         float _dt = Dt;
         ParticleRenderer _particles;
         Transform _rig, _universe, _boundary, _leftMarker, _rightMarker;
@@ -77,7 +78,7 @@ namespace Gravity
             BuildUniverse();
             BuildHandMarkers();
             BuildPanel();
-            if (NBodySim.Supported) _layers = new LayerField();
+            if (NBodySim.Supported) { _layers = new LayerField(); _dust = new DustField(); _particles.Dust = _dust; }
             if (!NBodySim.Supported) _error = Loc.T("Esta placa de vídeo não roda compute shaders.", "This graphics card cannot run compute shaders.");
             else LoadScenario(_scenario);
         }
@@ -87,6 +88,7 @@ namespace Gravity
             Application.onBeforeRender -= ApplyHeadPose;
             _sim?.Dispose();
             _layers?.Dispose();
+            _dust?.Dispose();
         }
 
         // ---------- Construção da cena ----------
@@ -194,6 +196,8 @@ namespace Gravity
             try
             {
                 _sim = BuildScenario(sc, PrecisionBodies[_precision], PrecisionSoftening[_precision]);
+                // grade de poeira em volta da região onde está o gás
+                _dust?.SetBox(Vector3.zero, sc == Scenario.Collision ? 400f : 160f);
                 _particles.Bind(_sim, _layers);
                 _dt = Dt;
                 // primeira estimativa de passos por quadro (~4 bilhões de interações por quadro); depois se ajusta
@@ -221,7 +225,7 @@ namespace Gravity
             {
                 // nuvem de 500 mil anos-luz: células maiores para o gás rarefeito de fora
                 gas = GasParams.Default(4f);
-                gas.HMin = 1.0f; gas.MaxR = 6; gas.HMax = 12f;   // gás de fora rarefeito: h grande, busca mais larga; h mínimo de mil anos-luz até existir formação de estrelas (marco 3)
+                gas.HMin = 0.4f; gas.MaxR = 4; gas.HMax = 8f;   // gás de fora rarefeito: h grande, busca mais larga; h mínimo de mil anos-luz até existir formação de estrelas (marco 3)
                 GalaxyBuilder.Add(GalaxySpec.PrimordialCloud(n, 5), b);
             }
             else
@@ -337,6 +341,7 @@ namespace Gravity
         void UpdateLayer()
         {
             if (_sim != null && _layers != null && _particles.Layer != Layer.Normal) _layers.Compute(_sim, _particles.Layer, 2f);
+            if (_sim != null && _dust != null && _particles.ShowDust && _particles.Layer == Layer.Normal) _dust.Compute(_sim);
             _particles.Apply();
         }
 

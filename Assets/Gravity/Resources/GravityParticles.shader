@@ -32,6 +32,41 @@ Shader "Gravity/Particles"
             float _LogScale;      // 1 = escala logarítmica
             float _RangeMin, _RangeMax;
             float _UToK;
+            // poeira (DustField): massa de metais do gás numa grade 3D; τ = κ · Σ(ρ·Z) ds
+            StructuredBuffer<uint> _Dust;
+            float3 _DustOrigin;
+            float _DustCell;
+            uint _DustRes;
+            float _DustScale;
+            float _DustKappa;
+            float _DustOn;
+
+            // profundidade óptica no visível entre o ponto a e o ponto b (espaço do objeto, kly)
+            float DustTau(float3 a, float3 b)
+            {
+                float size = _DustCell * _DustRes;
+                float3 lo = _DustOrigin, hi = _DustOrigin + size;
+                float3 d = b - a;
+                // recorta o segmento ao cubo da grade
+                float3 inv = 1.0 / (abs(d) > 1e-6 ? d : 1e-6);
+                float3 t0 = (lo - a) * inv, t1 = (hi - a) * inv;
+                float tn = max(max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z)), 0);
+                float tf = min(min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z)), 1);
+                if (tf <= tn) return 0;
+                const int STEPS = 14;
+                float len = length(d) * (tf - tn);
+                float ds = len / STEPS;
+                float sum = 0;
+                for (int k = 0; k < STEPS; k++)
+                {
+                    float3 q = a + d * lerp(tn, tf, (k + 0.5) / STEPS);
+                    int3 c = (int3)floor((q - _DustOrigin) / _DustCell);
+                    if (any(c < 0) || any(c >= (int)_DustRes)) continue;
+                    sum += _Dust[(c.z * _DustRes + c.y) * _DustRes + c.x];
+                }
+                float vol = _DustCell * _DustCell * _DustCell;
+                return _DustKappa * sum / _DustScale / vol * ds;
+            }
 
             struct appdata
             {
@@ -77,7 +112,8 @@ Shader "Gravity/Particles"
 
                 bool dark = type > -0.5 && type < 0.5;
                 bool gas = pid < _NGas && type > 2.5 && type < 3.5;
-                bool young = type > 3.5;
+                bool young = type > 3.5 && type < 4.5;
+                bool globular = type > 4.5;
                 bool showDark = _ShowDark > 0.5 || _Layer == 2 || _Layer == 3;
                 float value = _Layer > 0 ? _Value[pid] : 0;
                 if (type < -0.5 || (dark && !showDark) || (_Layer > 0 && value < 0))
@@ -89,7 +125,7 @@ Shader "Gravity/Particles"
                 float3 wp = mul(unity_ObjectToWorld, float4(p.xyz, 1)).xyz;
                 float scale = length(float3(unity_ObjectToWorld._m00, unity_ObjectToWorld._m10, unity_ObjectToWorld._m20));
                 float dist = distance(wp, _WorldSpaceCameraPos);
-                float size = _StarSize * (dark ? 2.5 : (type > 1.5 && !gas ? 0.8 : 1.0));
+                float size = _StarSize * (dark ? 2.5 : (globular ? 1.8 : (type > 1.5 && !gas ? 0.8 : 1.0)));
                 float bright = _Brightness;
                 float4 gs = gas ? _GasState[pid] : 0;
                 if (gas) { size = max(_StarSize, gs.z * 0.7); bright = _GasBrightness * min(1.0, (1.2 * 1.2) / (size * size)); }   // gás rarefeito (h grande) fica mais tênue
@@ -120,12 +156,20 @@ Shader "Gravity/Particles"
                     col = lt < 4.5 ? half3(0.35, 0.55, 1.0) : (lt < 5.8 ? half3(1.0, 0.45, 0.65) : half3(1.0, 0.55, 0.25) * 0.6);
                 }
                 else if (young) col = half3(0.6, 0.8, 1.0) * 1.3;   // estrela nascida do gás: jovem, azul
+                else if (globular) col = half3(1.0, 0.85, 0.55) * 4.0;   // aglomerado globular: muitas estrelas num ponto
                 else if (dark) col = half3(0.35, 0.18, 0.65) * 0.35;
                 else if (type > 1.5) col = lerp(half3(1.0, 0.72, 0.45), half3(1.0, 0.85, 0.62), rnd);   // bojo: estrelas velhas
                 else
                 {
                     // disco: mistura de estrelas jovens azuladas e velhas amareladas
                     col = rnd < 0.35 ? half3(0.55, 0.70, 1.0) : (rnd < 0.8 ? half3(0.95, 0.93, 0.88) : half3(1.0, 0.78, 0.55));
+                }
+                // poeira entre a estrela e o olho: apaga e avermelha (o azul é absorvido mais que o vermelho)
+                if (_DustOn > 0.5 && !gas && !dark && _Layer == 0)
+                {
+                    float3 camObj = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
+                    float tau = DustTau(p.xyz, camObj);
+                    col *= exp(-tau * half3(0.7, 1.0, 1.4));
                 }
                 o.col = col * (bright * dim);
                 return o;

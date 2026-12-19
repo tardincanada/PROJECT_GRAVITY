@@ -1,0 +1,41 @@
+// Poeira: a massa de metais do gás (massa × metalicidade solar) depositada numa grade 3D regular.
+// A poeira acompanha os metais (~1% da massa do gás com metalicidade solar). O desenho das estrelas
+// atravessa esta grade até o olho e escurece/avermelha a luz (ver GravityParticles.shader).
+
+#pragma kernel DustClear
+#pragma kernel DustDeposit
+
+#define THREADS 256
+
+RWStructuredBuffer<float4> _Pos;
+RWStructuredBuffer<float4> _Vel;
+RWStructuredBuffer<float4> _GasExtra;
+RWStructuredBuffer<uint> _Dust;
+
+uint _NGas;
+uint _DustRes;        // células por eixo
+float3 _DustOrigin;   // canto mínimo da grade (kly)
+float _DustCell;      // tamanho da célula (kly)
+float _DustScale;     // unidades de ponto fixo por (massa × metalicidade)
+
+[numthreads(THREADS, 1, 1)]
+void DustClear(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < _DustRes * _DustRes * _DustRes) _Dust[id.x] = 0;
+}
+
+[numthreads(THREADS, 1, 1)]
+void DustDeposit(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _NGas) return;
+    float t = floor(_Vel[i].w);
+    if (t < 2.5 || t > 3.5) return;   // só o gás
+    float z = _GasExtra[i].x;
+    if (z <= 0) return;
+    float4 p = _Pos[i];
+    int3 c = (int3)floor((p.xyz - _DustOrigin) / _DustCell);
+    if (any(c < 0) || any(c >= (int)_DustRes)) return;
+    uint idx = (c.z * _DustRes + c.y) * _DustRes + c.x;
+    InterlockedAdd(_Dust[idx], (uint)(p.w * z * _DustScale + 0.5));
+}

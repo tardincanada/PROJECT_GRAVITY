@@ -56,8 +56,17 @@ float _SFDensity;   // densidade mínima (unidades do código)
 float _SFTemp;      // temperatura máxima (K)
 float _SFEff;       // eficiência por tempo de queda livre
 uint _Seed;
+float _Time;        // tempo da simulação no começo do passo (Myr)
+float _GCDensity;   // acima desta densidade, parte das estrelas nasce como aglomerado globular
+float _GCProb;
+RWStructuredBuffer<float4> _GasExtra;   // (metalicidade em unidades solares, resfriamento desligado até (Myr), nascimento (estrelas), estado da supernova)
 
 bool IsGas(uint i) { float t = floor(_Vel[i].w); return i < _NGas && t > 2.5 && t < 3.5; }
+
+// Resfriamento extra pelos metais (carbono, oxigênio, ferro...), por unidade de metalicidade solar:
+// aprox. Sutherland & Dopita 1993 (solar menos primordial), mesmo eixo de temperatura.
+static const float LogLambdaZ[17] = { -23.0, -22.3, -21.9, -21.6, -21.3, -21.2, -21.3, -21.6, -21.7,
+                                      -21.9, -22.3, -22.6, -22.7, -22.9, -23.0, -23.2, -23.4 };
 
 float Rand(uint i)
 {
@@ -73,17 +82,20 @@ float Rand(uint i)
 static const float LogLambda[17] = { -23.4, -22.0, -22.45, -22.5, -22.2, -22.4, -22.75, -23.0, -23.15,
                                      -23.25, -23.3, -23.3, -23.25, -23.15, -23.05, -22.95, -22.85 };
 
-float LogCooling(float T)
+float LogCooling(float T, float Z)
 {
     float lt = log10(max(T, 1.0));
     if (lt < 4.0) return -40.0;
     float x = min((lt - 4.0) / 0.25, 15.999);
     int k = (int)x;
-    return lerp(LogLambda[k], LogLambda[k + 1], x - k);
+    float l0 = lerp(LogLambda[k], LogLambda[k + 1], x - k);
+    if (Z <= 0) return l0;
+    float lz = lerp(LogLambdaZ[k], LogLambdaZ[k + 1], x - k);
+    return log10(pow(10.0, l0) + Z * pow(10.0, lz));
 }
 
 /// u depois de resfriar por dt (em sub-passos com decaimento exponencial: nunca fica negativo).
-float Cool(float u, float rho, float dt)
+float Cool(float u, float rho, float dt, float Z)
 {
     const int SUB = 8;
     float h = dt / SUB;
@@ -91,7 +103,7 @@ float Cool(float u, float rho, float dt)
     {
         float T = u * _UToK;
         if (u <= _UFloor) break;
-        float rate = rho * pow(10.0, LogCooling(T) + _CoolLog);   // du/dt
+        float rate = rho * pow(10.0, LogCooling(T, Z) + _CoolLog);   // du/dt
         u = max(_UFloor, u * exp(-rate * h / max(u, 1e-12)));
     }
     return u;
@@ -134,12 +146,22 @@ void Kick(uint3 id : SV_DispatchThreadID)
     {
         float4 s = _GasState[i];
         s.x = max(_UFloor, s.x + _GasAcc[i].w * (0.5 * _Dt));
-        if (_Cooling > 0.5) s.x = Cool(s.x, s.y, _Dt);
+        float4 e = _GasExtra[i];
+        // depois de uma supernova o gás aquecido não esfria por um tempo (a explosão precisa empurrar o gás antes)
+        if (_Cooling > 0.5 && _Time >= e.y) s.x = Cool(s.x, s.y, _Dt, e.x);
         _GasState[i] = s;
         if (_SFEff > 0 && s.y > _SFDensity && s.x * _UToK < _SFTemp)
         {
             float tff = sqrt(3.0 * 3.14159265 / (32.0 * _G * s.y));
-            if (Rand(i) < 1.0 - exp(-_SFEff * _Dt / tff)) v.w = 4.0 + frac(v.w);   // nasce uma estrela (tipo 4)
+            if (Rand(i) < 1.0 - exp(-_SFEff * _Dt / tff))
+            {
+                // nasce uma estrela (tipo 4); no gás muito denso, às vezes um aglomerado globular (tipo 5)
+                bool gc = s.y > _GCDensity && Rand(i + 977u) < _GCProb;
+                v.w = (gc ? 5.0 : 4.0) + frac(v.w);
+                e.z = _Time + _Dt;   // nascimento
+                e.w = 0;             // supernova ainda por vir
+                _GasExtra[i] = e;
+            }
         }
     }
     _Vel[i] = v;

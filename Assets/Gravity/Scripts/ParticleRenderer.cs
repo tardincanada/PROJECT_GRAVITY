@@ -20,6 +20,8 @@ namespace Gravity
         public bool ShowDark;
         public Layer Layer;
         public bool LogScale = true;
+        public DustField Dust;
+        public bool ShowDust = true;
 
         public void Bind(NBodySim sim, LayerField layers)
         {
@@ -73,6 +75,7 @@ namespace Gravity
             _mat.SetFloat("_RangeMin", r.Min);
             _mat.SetFloat("_RangeMax", r.Max);
             _mat.SetFloat("_UToK", NBodySim.UToK);
+            Dust?.Bind(_mat, ShowDust);
         }
 
         void OnDestroy()

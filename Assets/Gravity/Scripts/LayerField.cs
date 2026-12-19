@@ -4,7 +4,7 @@ using UnityEngine;
 namespace Gravity
 {
     /// <summary>Camadas de visualização: o que a cor de cada corpo mostra.</summary>
-    public enum Layer { Normal = 0, VisibleDensity = 1, DarkDensity = 2, TotalDensity = 3, Speed = 4, Temperature = 5 }
+    public enum Layer { Normal = 0, VisibleDensity = 1, DarkDensity = 2, TotalDensity = 3, Speed = 4, Temperature = 5, Metallicity = 6 }
 
     /// <summary>
     /// Calcula na GPU um valor por corpo para a camada escolhida (Layers.compute) e guarda as faixas de cor de cada camada.
@@ -43,7 +43,7 @@ namespace Gravity
             foreach (int k in new[] { _kClear, _kDep, _kEval })
             {
                 _cs.SetBuffer(k, "_Pos", sim.Pos); _cs.SetBuffer(k, "_Vel", sim.Vel); _cs.SetBuffer(k, "_GasState", sim.GasState);
-                _cs.SetBuffer(k, "_Grid", _grid); _cs.SetBuffer(k, "_Value", Values);
+                _cs.SetBuffer(k, "_Grid", _grid); _cs.SetBuffer(k, "_Value", Values); _cs.SetBuffer(k, "_GasExtra", sim.GasExtra);
             }
             _cs.SetInt("_N", sim.Count);
             _cs.SetInt("_NGas", sim.NGas);
@@ -51,6 +51,7 @@ namespace Gravity
             _cs.SetFloat("_Cell", cell);
             _cs.SetFloat("_MassScale", MassScale);
             _cs.SetInt("_Layer", (int)layer);
+            _cs.SetFloat("_OldStarZ", 1f);
             _cs.SetFloat("_UToK", NBodySim.UToK);
             _cs.SetFloat("_KmPerUnit", Units.KmPerSecond);
             int g = sim.Count / NBodySim.Tile;
@@ -82,6 +83,7 @@ namespace Gravity
                 case Layer.TotalDensity: return log ? new Range { Min = 1e-6f, Max = 1e-1f } : new Range { Min = 0f, Max = 0.01f };
                 case Layer.Speed: return log ? new Range { Min = 10f, Max = 1000f } : new Range { Min = 0f, Max = 600f };
                 case Layer.Temperature: return log ? new Range { Min = 1e3f, Max = 1e7f } : new Range { Min = 0f, Max = 2e6f };
+                case Layer.Metallicity: return log ? new Range { Min = 1e-3f, Max = 3f } : new Range { Min = 0f, Max = 2f };
             }
             return new Range { Min = 0, Max = 1 };
         }
@@ -96,6 +98,7 @@ namespace Gravity
                 case Layer.TotalDensity: return Loc.T("massas solares por ano-luz³", "solar masses per light-year³");
                 case Layer.Speed: return "km/s";
                 case Layer.Temperature: return "K";
+                case Layer.Metallicity: return Loc.T("vezes a do Sol (metais / massa)", "times solar (metals / mass)");
             }
             return "";
         }
@@ -110,6 +113,7 @@ namespace Gravity
                 case Layer.TotalDensity: return Loc.T("Dens. total", "Total dens.");
                 case Layer.Speed: return Loc.T("Velocidade", "Speed");
                 case Layer.Temperature: return Loc.T("Temperatura", "Temperature");
+                case Layer.Metallicity: return Loc.T("Metalicidade", "Metallicity");
             }
             return "";
         }

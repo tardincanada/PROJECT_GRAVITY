@@ -45,6 +45,7 @@ namespace Gravity
                 if (All("hidro")) { if (!Hydrostatic()) code = 1; }
                 if (All("gas")) { if (!Primordial()) code = 1; }
                 if (All("col") || only.Contains("prim")) Collision();
+                if (All("poeira")) DustPhotos();
             }
             catch (Exception e)
             {
@@ -178,30 +179,33 @@ namespace Gravity
             return ok;
         }
 
-        struct GasStats { public double HalfR, ColdFrac, StarFrac, ColdFlat, MeanT, Lz; }
+        struct GasStats { public double HalfR, ColdFrac, StarFrac, ColdFlat, MeanT, Lz, MeanZ, HotFrac; public int Globulars; }
 
         /// <summary>Bárions da nuvem (gás e estrelas nascidas dele): raio de meia massa, fração fria, achatamento e momento angular.</summary>
         static GasStats Gas(NBodySim sim)
         {
-            var p = new Vector4[sim.Count]; var v = new Vector4[sim.Count]; var s = new Vector4[sim.NGas];
-            sim.Read(p, v); sim.GasState.GetData(s);
+            var p = new Vector4[sim.Count]; var v = new Vector4[sim.Count]; var s = new Vector4[sim.NGas]; var e = new Vector4[sim.NGas];
+            sim.Read(p, v); sim.GasState.GetData(s); sim.GasExtra.GetData(e);
+            double zsum = 0, hot = 0; int gcs = 0;
             var rs = new List<double>(); var coldR = new List<double>(); var coldZ = new List<double>();
             double cold = 0, stars = 0, tot = 0, gasM = 0, tsum = 0, lz = 0;
             for (int i = 0; i < sim.NGas; i++)
             {
                 double m = p[i].w;
-                bool star = Mathf.FloorToInt(v[i].w) == BodyType.YoungStar;
+                int type = Mathf.FloorToInt(v[i].w);
+                bool star = type == BodyType.YoungStar || type == BodyType.Globular;
+                if (type == BodyType.Globular) gcs++;
                 double T = s[i].x * NBodySim.UToK;
                 var x = (Vector3)p[i];
                 rs.Add(x.magnitude);
                 tot += m;
-                if (star) stars += m; else { gasM += m; tsum += m * T; }
+                if (star) stars += m; else { gasM += m; tsum += m * T; zsum += m * e[i].x; if (T > 1e5) hot += m; }
                 lz += m * (x.z * v[i].x - x.x * v[i].z);
                 if ((star || T < 3e4) && x.magnitude < 60) { cold += m; coldR.Add(Math.Sqrt(x.x * x.x + x.z * x.z)); coldZ.Add(Math.Abs(x.y)); }
             }
             rs.Sort(); coldR.Sort(); coldZ.Sort();
             double flat = coldR.Count > 20 ? coldZ[coldZ.Count / 2] / Math.Max(1e-6, coldR[coldR.Count / 2]) : double.NaN;
-            return new GasStats { HalfR = rs[rs.Count / 2], ColdFrac = cold / tot, StarFrac = stars / tot, ColdFlat = flat, MeanT = gasM > 0 ? tsum / gasM : 0, Lz = lz / tot };
+            return new GasStats { HalfR = rs[rs.Count / 2], ColdFrac = cold / tot, StarFrac = stars / tot, ColdFlat = flat, MeanT = gasM > 0 ? tsum / gasM : 0, Lz = lz / tot, MeanZ = gasM > 0 ? zsum / gasM : 0, HotFrac = gasM > 0 ? hot / gasM : 0, Globulars = gcs };
         }
         static bool Hydrostatic()
         {
@@ -224,24 +228,59 @@ namespace Gravity
 
         static bool Primordial()
         {
-            using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Primordial, 65536, 0.5f);
+            using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Primordial, 32768, 0.5f);
             var g0 = Gas(sim);
             Log($"primordial t=0: R_meia-massa {g0.HalfR:0.0} kly, frio {g0.ColdFrac * 100:0.0}%, T média {g0.MeanT:0.00e+0} K, Lz {g0.Lz:0.00}");
             var sw = Stopwatch.StartNew();
             var g = g0;
-            for (int t = 250; t <= 1000; t += 250)
+            int tmax = int.TryParse(Environment.GetEnvironmentVariable("GRAVITY_TEST_TMAX"), out int tm) ? tm : 1000;
+            for (int t = 250; t <= tmax; t += 250)
             {
                 AdvanceTo(sim, t);
                 g = Gas(sim);
-                Log($"primordial t={t} Myr (passos {sim.Steps}, dt {GravityApp.ChooseDt(sim):0.000}): R_meia-massa {g.HalfR:0.0} kly, frio ou estrela {g.ColdFrac * 100:0.0}%, estrelas novas {g.StarFrac * 100:0.0}%, achatamento do gás frio |z|/R {g.ColdFlat:0.00}, T média {g.MeanT:0.00e+0} K, Lz {g.Lz:0.00}");
+                Log($"primordial t={t} Myr (passos {sim.Steps}, dt {GravityApp.ChooseDt(sim):0.000}): R_meia-massa {g.HalfR:0.0} kly, frio ou estrela {g.ColdFrac * 100:0.0}%, estrelas novas {g.StarFrac * 100:0.0}%, achatamento do gás frio |z|/R {g.ColdFlat:0.00}, T média {g.MeanT:0.00e+0} K, Lz {g.Lz:0.00}, Z média do gás {g.MeanZ:0.000} solar, gás quente {g.HotFrac * 100:0}%, globulares {g.Globulars}");
             }
             Log($"primordial: {sim.Steps} passos em {sw.Elapsed.TotalSeconds:0.0} s");
             bool ok = true;
             if (g.ColdFrac < 0.05) { Log("FALHA: quase nenhum gás esfriou"); ok = false; }
             if (g.StarFrac < 0.02) { Log("FALHA: quase nenhuma estrela nasceu"); ok = false; }
+            if (g.MeanZ <= 0) { Log("FALHA: as supernovas não espalharam metais"); ok = false; }
+            if (g.Globulars < 1) Log("AVISO: nenhum aglomerado globular nasceu");
             if (!(g.ColdFlat < 0.35)) { Log("FALHA: o gás frio e as estrelas novas não formaram um disco achatado"); ok = false; }
             if (Math.Abs(g.Lz / g0.Lz - 1) > 0.3) { Log("FALHA: o momento angular dos bárions mudou mais de 30%"); ok = false; }
             return ok;
+        }
+
+        /// <summary>Galáxia isolada de lado depois de 300 milhões de anos: com e sem poeira, e a camada de metalicidade.</summary>
+        static void DustPhotos()
+        {
+            var go = new GameObject("Teste poeira");
+            GravityApp app = null;
+            try
+            {
+                app = go.AddComponent<GravityApp>();
+                app.Init();
+                Loc.Lang = Loc.Pt;
+                app.Precision = 1;
+                app.LoadScenario(GravityApp.Scenario.Isolated);
+                app.TestAdvanceTo(300);
+                Sync(app.Sim);
+                app.TestDust = true;
+                app.TestRender(Path.Combine(_outDir, "poeira_lado_com.png"), 1600, 900, 0f, 2f, 1.1f, false);
+                app.TestDust = false;
+                app.TestRender(Path.Combine(_outDir, "poeira_lado_sem.png"), 1600, 900, 0f, 2f, 1.1f, false);
+                app.TestDust = true;
+                app.TestLayer = Layer.Metallicity;
+                app.TestRender(Path.Combine(_outDir, "camada_metalicidade.png"), 1600, 900, 0f, 60f, 1.1f, true);
+                app.TestLayer = Layer.Normal;
+                Log("fotos: poeira_lado_com/sem.png, camada_metalicidade.png");
+            }
+            finally
+            {
+                app?.Sim?.Dispose();
+                foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
         }
 
         static void Collision()

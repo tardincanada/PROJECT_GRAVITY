@@ -13,12 +13,14 @@ namespace Gravity
         public const int Bulge = 2;
         public const int Gas = 3;
         public const int YoungStar = 4;   // estrela que nasceu do gás durante a simulação
+        public const int Globular = 5;    // aglomerado globular nascido do gás muito denso (um corpo representa o aglomerado inteiro)
     }
 
     /// <summary>Listas de corpos em construção: o gás fica separado porque precisa vir primeiro nos buffers.</summary>
     public class Bodies
     {
         public readonly List<Vector4> GasPos = new List<Vector4>(), GasVel = new List<Vector4>(), GasState = new List<Vector4>();
+        public readonly List<float> GasZ = new List<float>();   // metalicidade (unidades solares)
         public readonly List<Vector4> Pos = new List<Vector4>(), Vel = new List<Vector4>();
 
         public int Count => GasPos.Count + Pos.Count;
@@ -35,7 +37,7 @@ namespace Gravity
                 float h = Mathf.Clamp(g.z, gas.HMin, gas.HMax);
                 s.Add(new Vector4(g.x, g.y, h, h));
             }
-            return new NBodySim(p, v, softening, GasPos.Count, s, gas);
+            return new NBodySim(p, v, softening, GasPos.Count, s, gas, GasZ);
         }
     }
 
@@ -53,6 +55,7 @@ namespace Gravity
         public float ToomreQ;
         // gás: disco exponencial fino (GasSphere = false) ou esfera de Hernquist em equilíbrio hidrostático (nuvem)
         public float GasMass, GasRd, GasZ0, GasRmax, GasTemp;
+        public float GasMetallicity;          // em unidades solares (0 = primordial)
         public bool GasSphere;
         public float GasA, GasRt, GasSpin;   // esfera: escala, corte e rotação (fração da velocidade circular)
         public int NHalo, NDisk, NBulge, NGas;
@@ -70,7 +73,7 @@ namespace Gravity
                 HaloMass = 120f, HaloA = 60f, HaloRt = 250f,
                 DiskMass = 5f, DiskRd = 10f, DiskZ0 = 1f, DiskRmax = 60f,
                 BulgeMass = 1f, BulgeA = 2f, BulgeRt = 20f,
-                GasMass = 0.8f, GasRd = 15f, GasZ0 = 0.4f, GasRmax = 70f, GasTemp = 1e4f,
+                GasMass = 0.8f, GasRd = 15f, GasZ0 = 0.4f, GasRmax = 70f, GasTemp = 1e4f, GasMetallicity = 1f,
                 ToomreQ = 1.3f,
                 NHalo = nh, NDisk = nd, NBulge = nb, NGas = ng,
                 SpinAxis = Vector3.up,
@@ -250,6 +253,7 @@ namespace Gravity
                     b.GasPos.Add(new Vector4((float)x, (float)y, (float)z, mg));
                     b.GasVel.Add(new Vector4((float)vx, (float)vy, (float)vz, BodyType.Gas + 0.999f * (float)rnd.NextDouble()));
                     b.GasState.Add(new Vector4((float)u, (float)rho, (float)h, (float)h));
+                    b.GasZ.Add(s.GasMetallicity);
                 }
             }
 

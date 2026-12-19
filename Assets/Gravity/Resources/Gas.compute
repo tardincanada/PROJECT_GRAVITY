@@ -13,6 +13,8 @@
 #pragma kernel HashScatter
 #pragma kernel Density
 #pragma kernel Forces
+#pragma kernel FeedbackNorm
+#pragma kernel FeedbackApply
 
 #define BLOCK 1024
 #define THREADS 256
@@ -26,7 +28,8 @@ RWStructuredBuffer<uint> _BlockSums;
 RWStructuredBuffer<uint> _Local;        // por corpo: posição dentro da célula
 RWStructuredBuffer<uint> _Key;          // por corpo: célula (hash)
 RWStructuredBuffer<uint> _Sorted;       // índices dos corpos ordenados por célula
-RWStructuredBuffer<uint> _DtMin;        // menor passo permitido (bits de float positivo: comparáveis como uint)
+RWStructuredBuffer<uint> _DtMin;
+RWStructuredBuffer<float4> _GasExtra;   // (metalicidade solar, sem resfriamento até, nascimento, supernova: 0 por vir, 1 explodindo, 2 feita)        // menor passo permitido (bits de float positivo: comparáveis como uint)
 
 uint _NGas;
 uint _TableSize;     // potência de 2, múltiplo de BLOCK
@@ -37,11 +40,19 @@ float _HMin, _HMax, _Eta;
 float _Gamma;
 float _Alpha, _Beta;
 float _Courant;
+float _Time;          // tempo no começo do passo (Myr)
+float _Dt;
+float _SNDelay;       // idade em que a estrela explode (Myr)
+float _SNEnergy;      // energia por unidade de massa estelar (unidades do código)
+float _SNYield;       // metais devolvidos, em massa solar de metais / (massa estelar · 0,02)
+float _SNRadius;      // raio de alcance da explosão (kly)
+float _CoolOff;       // tempo sem resfriamento depois de aquecido (Myr)
 
 groupshared uint shScan[BLOCK];
 
 // gás que virou estrela continua no começo do buffer, mas sai do SPH (tipo 3 = gás)
 bool IsGas(uint i) { float t = floor(_Vel[i].w); return t > 2.5 && t < 3.5; }
+bool IsNewStar(uint i) { return floor(_Vel[i].w) > 3.5; }
 
 int3 CellOf(float3 p) { return (int3)floor(p / _Cell); }
 
@@ -66,8 +77,17 @@ void HashCount(uint3 id : SV_DispatchThreadID)
     float4 s = _GasState[i];
     s.z = s.w;                    // h escolhido no passo anterior
     _GasState[i] = s;
-    // estrelas novas vão todas para a última célula da tabela (os laços as pulam pelo tipo)
-    uint key = IsGas(i) ? HashCell(CellOf(_Pos[i].xyz)) : _TableSize - 1;
+    // estrelas novas vão todas para a última célula da tabela (os laços as pulam pelo tipo), menos as que explodem agora
+    bool gas = IsGas(i);
+    bool boom = false;
+    if (!gas && IsNewStar(i))
+    {
+        float4 e = _GasExtra[i];
+        if (e.w > 0.5 && e.w < 1.5) e.w = 2;                               // explodiu no passo anterior
+        else if (e.w < 0.5 && _Time - e.z >= _SNDelay) { e.w = 1; boom = true; }
+        _GasExtra[i] = e;
+    }
+    uint key = (gas || boom) ? HashCell(CellOf(_Pos[i].xyz)) : _TableSize - 1;
     uint old;
     InterlockedAdd(_CellCount[key], 1, old);
     _Local[i] = old;
@@ -243,4 +263,83 @@ void Forces(uint3 id : SV_DispatchThreadID)
     _GasAcc[i] = float4(a, du);
     float dt = _Courant * hi / max(vsigMax, 1e-4);
     InterlockedMin(_DtMin[0], asuint(dt));
+}
+
+// ---------- supernovas ----------
+// Estrelas novas explodem uma vez, _SNDelay Myr depois de nascer (supernovas de estrelas massivas, ~1 por 100 Msol).
+// A energia e os metais vão para o gás num raio _SNRadius, com peso do núcleo SPH (soma dos pesos guardada em GasAcc.w da estrela).
+
+bool Exploding(uint i) { return i < _NGas && IsNewStar(i) && _GasExtra[i].w > 0.5 && _GasExtra[i].w < 1.5; }
+
+[numthreads(THREADS, 1, 1)]
+void FeedbackNorm(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (!Exploding(i)) return;
+    float3 p = _Pos[i].xyz;
+    float h = 0.5 * _SNRadius;
+    int R = min(_MaxR, (int)ceil(_SNRadius / _Cell));
+    int3 c0 = CellOf(p);
+    float norm = 0;
+    for (int dz = -R; dz <= R; dz++)
+    for (int dy = -R; dy <= R; dy++)
+    for (int dx = -R; dx <= R; dx++)
+    {
+        int3 cc = c0 + int3(dx, dy, dz);
+        uint start;
+        uint n = CellRange(HashCell(cc), start);
+        for (uint k = 0; k < n; k++)
+        {
+            uint j = _Sorted[start + k];
+            if (!IsGas(j)) continue;
+            float4 q = _Pos[j];
+            if (any(CellOf(q.xyz) != cc)) continue;
+            float r = length(q.xyz - p);
+            if (r < _SNRadius) norm += q.w * W(r, h);
+        }
+    }
+    _GasAcc[i] = float4(0, 0, 0, norm);
+}
+
+[numthreads(THREADS, 1, 1)]
+void FeedbackApply(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _NGas || !IsGas(i)) return;
+    float3 p = _Pos[i].xyz;
+    float h = 0.5 * _SNRadius;
+    int R = min(_MaxR, (int)ceil(_SNRadius / _Cell));
+    int3 c0 = CellOf(p);
+    float du = 0, dZ = 0;
+    for (int dz = -R; dz <= R; dz++)
+    for (int dy = -R; dy <= R; dy++)
+    for (int dx = -R; dx <= R; dx++)
+    {
+        int3 cc = c0 + int3(dx, dy, dz);
+        uint start;
+        uint n = CellRange(HashCell(cc), start);
+        for (uint k = 0; k < n; k++)
+        {
+            uint j = _Sorted[start + k];
+            if (!Exploding(j)) continue;
+            float4 q = _Pos[j];
+            if (any(CellOf(q.xyz) != cc)) continue;
+            float r = length(q.xyz - p);
+            float norm = _GasAcc[j].w;
+            if (r >= _SNRadius || norm <= 0) continue;
+            float w = W(r, h) / norm;
+            du += _SNEnergy * q.w * w;     // energia da estrela × (peso deste gás)/m_i... ΔE_i/m_i = E W / Σ m W
+            dZ += _SNYield * q.w * w;      // metais: mesma divisão
+        }
+    }
+    if (du > 0)
+    {
+        float4 s = _GasState[i];
+        s.x += du;
+        _GasState[i] = s;
+        float4 e = _GasExtra[i];
+        e.x += dZ;
+        e.y = max(e.y, _Time + _CoolOff);
+        _GasExtra[i] = e;
+    }
 }

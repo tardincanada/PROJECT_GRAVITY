@@ -220,8 +220,9 @@ namespace Gravity
 
             p.Text(new Rect(x, y, w, 5), Loc.T("Mostrar", "Show"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            if (p.Button(new Rect(x, y, hw, 9), Loc.T("Matéria escura", "Dark matter"), _particles.ShowDark, 2.8f)) _particles.ShowDark = !_particles.ShowDark;
-            if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Limite 1 Mly", "1 Mly boundary"), _showBoundary, 2.8f)) _showBoundary = !_showBoundary;
+            if (p.Button(new Rect(x, y, tw, 9), Loc.T("Mat. escura", "Dark matter"), _particles.ShowDark, 2.6f)) _particles.ShowDark = !_particles.ShowDark;
+            if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("Poeira", "Dust"), _particles.ShowDust, 2.6f)) _particles.ShowDust = !_particles.ShowDust;
+            if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Limite 1 Mly", "1 Mly edge"), _showBoundary, 2.6f)) _showBoundary = !_showBoundary;
             y += 12f;
 
             if (p.Button(new Rect(x, y, hw, 8), "Português", Loc.Lang == Loc.Pt, 2.8f)) Loc.Lang = Loc.Pt;
@@ -233,13 +234,13 @@ namespace Gravity
         {
             p.Text(new Rect(x, y, w, 5), Loc.T("O que a cor mostra", "What the color shows"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            for (int i = 0; i < 6; i++)
+            for (int i = 0; i < 7; i++)
             {
                 var l = (Layer)i;
                 var r = new Rect(x + (i % 3) * (tw + 2f), y + (i / 3) * 11f, tw, 9);
                 if (p.Button(r, LayerField.Name(l), _particles.Layer == l, 2.5f)) _particles.Layer = l;
             }
-            y += 23f;
+            y += 34f;
 
             p.Text(new Rect(x, y, w, 5), Loc.T("Escala", "Scale"), 3f, UiPanel.TextDim);
             y += 5.5f;
@@ -253,6 +254,8 @@ namespace Gravity
                 p.Text(new Rect(x, y, w, 4.5f), Loc.T("Estrelas: azul jovem, amarelo velho", "Stars: blue young, yellow old"), 2.5f, UiPanel.TextDim);
                 y += 5f;
                 p.Text(new Rect(x, y, w, 4.5f), Loc.T("Gás: azul frio, rosa morno, laranja quente", "Gas: blue cold, pink warm, orange hot"), 2.5f, UiPanel.TextDim);
+                y += 5f;
+                p.Text(new Rect(x, y, w, 4.5f), Loc.T("Pontos dourados: aglomerados globulares", "Golden dots: globular clusters"), 2.5f, UiPanel.TextDim);
                 return y + 6f;
             }
             // legenda: barra de cores com os extremos e a unidade
