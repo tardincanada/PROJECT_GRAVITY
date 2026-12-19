@@ -22,7 +22,7 @@ namespace Gravity
         public static readonly int[] PrecisionBodies = { 32768, 65536, 131072 };
         static readonly float[] PrecisionSoftening = { 0.6f, 0.5f, 0.4f };
         public const float Dt = 0.5f;                        // passo máximo da simulação, Myr (com gás, a condição de Courant pode pedir menos)
-        public const float DtMin = 0.05f;
+        public const float DtMin = 0.01f;
         public const float UniverseRadius = 500f;            // modo 1: esfera de 1 milhão de anos-luz de diâmetro (kly)
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -298,6 +298,7 @@ namespace Gravity
 
             AdvanceSimulation(Time.unscaledDeltaTime);
             UpdateLayer();
+            if (_sim != null && Time.frameCount % 30 == 0) _sim.RequestBlackHoleInfo();
             _boundary.gameObject.SetActive(_showBoundary);
             PlacePanel();
             DrawPanel();

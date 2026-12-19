@@ -113,7 +113,8 @@ Shader "Gravity/Particles"
                 bool dark = type > -0.5 && type < 0.5;
                 bool gas = pid < _NGas && type > 2.5 && type < 3.5;
                 bool young = type > 3.5 && type < 4.5;
-                bool globular = type > 4.5;
+                bool globular = type > 4.5 && type < 5.5;
+                bool bh = type > 5.5;
                 bool showDark = _ShowDark > 0.5 || _Layer == 2 || _Layer == 3;
                 float value = _Layer > 0 ? _Value[pid] : 0;
                 if (type < -0.5 || (dark && !showDark) || (_Layer > 0 && value < 0))
@@ -125,7 +126,7 @@ Shader "Gravity/Particles"
                 float3 wp = mul(unity_ObjectToWorld, float4(p.xyz, 1)).xyz;
                 float scale = length(float3(unity_ObjectToWorld._m00, unity_ObjectToWorld._m10, unity_ObjectToWorld._m20));
                 float dist = distance(wp, _WorldSpaceCameraPos);
-                float size = _StarSize * (dark ? 2.5 : (globular ? 1.8 : (type > 1.5 && !gas ? 0.8 : 1.0)));
+                float size = _StarSize * (dark ? 2.5 : (bh ? 3.0 : (globular ? 1.8 : (type > 1.5 && !gas ? 0.8 : 1.0))));
                 float bright = _Brightness;
                 float4 gs = gas ? _GasState[pid] : 0;
                 if (gas) { size = max(_StarSize, gs.z * 0.7); bright = _GasBrightness * min(1.0, (1.2 * 1.2) / (size * size)); }   // gás rarefeito (h grande) fica mais tênue
@@ -157,6 +158,7 @@ Shader "Gravity/Particles"
                 }
                 else if (young) col = half3(0.6, 0.8, 1.0) * 1.3;   // estrela nascida do gás: jovem, azul
                 else if (globular) col = half3(1.0, 0.85, 0.55) * 4.0;   // aglomerado globular: muitas estrelas num ponto
+                else if (bh) col = lerp(half3(0.6, 0.4, 1.0) * 1.5, half3(1.0, 0.8, 0.5) * 25.0, saturate(rnd * 3.0));   // buraco negro: violeta calmo, brilha forte quando engole gás (rnd = fração de Eddington)
                 else if (dark) col = half3(0.35, 0.18, 0.65) * 0.35;
                 else if (type > 1.5) col = lerp(half3(1.0, 0.72, 0.45), half3(1.0, 0.85, 0.62), rnd);   // bojo: estrelas velhas
                 else

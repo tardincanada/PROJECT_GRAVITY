@@ -39,7 +39,8 @@ namespace Gravity
         public readonly int Count;     // corpos nos buffers (múltiplo de 256)
         public readonly int Active;    // corpos de verdade
         public readonly int NGas;      // corpos de gás (os primeiros)
-        public ComputeBuffer Pos, Vel, Acc, GasState, GasAcc, GasExtra;
+        public ComputeBuffer Pos, Vel, Acc, GasState, GasAcc, GasExtra, BHState;
+        public readonly int NBH, BHStart;   // buracos negros: os últimos corpos de verdade
         public float Softening;
         public GasParams Gas;
         public double TimeMyr;
@@ -48,7 +49,8 @@ namespace Gravity
         /// <summary>Maior passo que o gás aguenta (condição de Courant), lido da GPU com alguns quadros de atraso.</summary>
         public float CourantDt { get; private set; } = float.PositiveInfinity;
 
-        readonly ComputeShader _cs, _gas;
+        readonly ComputeShader _cs, _gas, _bh;
+        readonly int _kBHGather, _kBHMerge, _kBHFeedback;
         readonly int _kAcc, _kKD, _kK, _kPot;
         readonly int _kClear, _kCount, _kScanB, _kScanS, _kScanA, _kScatter, _kDens, _kForce, _kFbNorm, _kFbApply;
         ComputeBuffer _cellCount, _blockSums, _local, _key, _sorted, _dtMin;
@@ -56,11 +58,13 @@ namespace Gravity
 
         public static bool Supported => SystemInfo.supportsComputeShaders;
 
-        public NBodySim(List<Vector4> pos, List<Vector4> vel, float softening, int nGas = 0, List<Vector4> gasState = null, GasParams gas = default, List<float> gasZ = null)
+        public NBodySim(List<Vector4> pos, List<Vector4> vel, float softening, int nGas = 0, List<Vector4> gasState = null, GasParams gas = default, List<float> gasZ = null, int nBH = 0)
         {
             _cs = Resources.Load<ComputeShader>("NBody");
             _gas = Resources.Load<ComputeShader>("Gas");
-            if (_cs == null || _gas == null) throw new Exception("NBody.compute ou Gas.compute não encontrado em Resources");
+            _bh = Resources.Load<ComputeShader>("BlackHoles");
+            if (_cs == null || _gas == null || _bh == null) throw new Exception("NBody, Gas ou BlackHoles.compute não encontrado em Resources");
+            _kBHGather = _bh.FindKernel("BHGather"); _kBHMerge = _bh.FindKernel("BHMerge"); _kBHFeedback = _bh.FindKernel("BHFeedback");
             _kAcc = _cs.FindKernel("Accel"); _kKD = _cs.FindKernel("KickDrift"); _kK = _cs.FindKernel("Kick"); _kPot = _cs.FindKernel("Potential");
             _kClear = _gas.FindKernel("HashClear"); _kCount = _gas.FindKernel("HashCount"); _kScanB = _gas.FindKernel("ScanBlocks");
             _kScanS = _gas.FindKernel("ScanSums"); _kScanA = _gas.FindKernel("ScanAdd"); _kScatter = _gas.FindKernel("HashScatter");
@@ -68,6 +72,8 @@ namespace Gravity
             _kFbNorm = _gas.FindKernel("FeedbackNorm"); _kFbApply = _gas.FindKernel("FeedbackApply");
 
             Active = pos.Count;
+            NBH = nBH;
+            BHStart = Active - nBH;
             NGas = nGas;
             Gas = gas;
             Count = Math.Max(Tile, (Active + Tile - 1) / Tile * Tile);
@@ -95,6 +101,13 @@ namespace Gravity
             _blockSums = new ComputeBuffer(TableSize / ScanBlock, 4);
             _local = new ComputeBuffer(ng, 4); _key = new ComputeBuffer(ng, 4); _sorted = new ComputeBuffer(ng, 4);
             _dtMin = new ComputeBuffer(1, 4);
+            BHState = new ComputeBuffer(Math.Max(1, NBH), 16);
+            BHState.SetData(new Vector4[Math.Max(1, NBH)]);
+            foreach (int k in new[] { _kBHGather, _kBHMerge, _kBHFeedback })
+            {
+                _bh.SetBuffer(k, "_Pos", Pos); _bh.SetBuffer(k, "_Vel", Vel); _bh.SetBuffer(k, "_GasState", GasState);
+                _bh.SetBuffer(k, "_GasExtra", GasExtra); _bh.SetBuffer(k, "_BHState", BHState);
+            }
 
             foreach (int k in new[] { _kAcc, _kKD, _kK, _kPot })
             {
@@ -172,6 +185,62 @@ namespace Gravity
             }
         }
 
+        /// <summary>Acreção, atrito dinâmico e fusões dos buracos negros; energia devolvida ao gás.</summary>
+        void BlackHoleStep(float dt, float t)
+        {
+            _bh.SetInt("_N", Count);
+            _bh.SetInt("_NGas", NGas);
+            _bh.SetInt("_BHStart", BHStart);
+            _bh.SetInt("_NBH", NBH);
+            _bh.SetFloat("_G", Units.G);
+            _bh.SetFloat("_Dt", dt);
+            _bh.SetFloat("_Time", t);
+            _bh.SetFloat("_Gamma", Gamma);
+            _bh.SetFloat("_HBH", Math.Max(1f, Gas.HMin * 2f));
+            _bh.SetFloat("_RDF", 3f);
+            _bh.SetFloat("_TDF", 30f);
+            _bh.SetFloat("_Alpha", 100f);
+            _bh.SetFloat("_TSalpeter", 45f);
+            _bh.SetFloat("_FeedbackE", BlackHoleFeedback ? 5000f : 0f);   // 0,05 × 0,1 × c² (c = 1000 kly/Myr)
+            _bh.SetFloat("_CoolOff", 10f);
+            _bh.SetFloat("_MergeDist", Math.Max(1f, Softening * 2f));
+            _bh.SetInt("_Seed", (int)((long)(t * 1000f + 13) & 0x7fffffff));
+            _bh.Dispatch(_kBHGather, NBH, 1, 1);
+            _bh.Dispatch(_kBHMerge, 1, 1, 1);
+            if (NGas > 0) _bh.Dispatch(_kBHFeedback, (NGas + Tile - 1) / Tile, 1, 1);
+        }
+
+        public bool BlackHoleFeedback = true;
+        public bool BlackHolePhysics = true;   // acreção, atrito e fusões (desligado: o buraco negro só tem gravidade)
+
+        /// <summary>Resumo dos buracos negros (lido da GPU com atraso): quantos restam, maior massa (Msol), maior fração de Eddington.</summary>
+        public int BHAlive { get; private set; }
+        public float BHMaxMassSun { get; private set; }
+        public float BHMaxEdd { get; private set; }
+        bool _bhPending;
+
+        public void RequestBlackHoleInfo()
+        {
+            if (NBH == 0 || _bhPending || !SystemInfo.supportsAsyncGPUReadback) return;
+            _bhPending = true;
+            AsyncGPUReadback.Request(Pos, NBH * 16, BHStart * 16, r =>
+            {
+                _bhPending = false;
+                if (r.hasError || Pos == null) return;
+                var d = r.GetData<Vector4>();
+                int alive = 0; float mmax = 0;
+                for (int i = 0; i < d.Length; i++) if (d[i].w > 0) { alive++; mmax = Mathf.Max(mmax, d[i].w); }
+                BHAlive = alive; BHMaxMassSun = mmax * 1e10f;
+            });
+            AsyncGPUReadback.Request(BHState, r =>
+            {
+                if (r.hasError || BHState == null) return;
+                var d = r.GetData<Vector4>();
+                float e = 0; for (int i = 0; i < d.Length; i++) e = Mathf.Max(e, d[i].y);
+                BHMaxEdd = e;
+            });
+        }
+
         /// <summary>Avança n passos de dt Myr (enfileirados na GPU; não espera terminar).</summary>
         public void Step(float dt, int n = 1)
         {
@@ -185,6 +254,7 @@ namespace Gravity
                 float t = (float)(TimeMyr + (double)dt * i);
                 _cs.SetFloat("_Time", t);
                 if (NGas > 0) { _gas.SetFloat("_Time", t); GasForces(); }
+                if (NBH > 0 && BlackHolePhysics) BlackHoleStep(dt, t);
                 _cs.SetInt("_Seed", (int)((Steps + i) & 0x7fffffff));
                 _cs.Dispatch(_kK, groups, 1, 1);
             }
@@ -247,8 +317,8 @@ namespace Gravity
 
         public void Dispose()
         {
-            foreach (var b in new[] { Pos, Vel, Acc, GasState, GasAcc, GasExtra, _cellCount, _blockSums, _local, _key, _sorted, _dtMin }) b?.Release();
-            Pos = Vel = Acc = GasState = GasAcc = GasExtra = null;
+            foreach (var b in new[] { Pos, Vel, Acc, GasState, GasAcc, GasExtra, BHState, _cellCount, _blockSums, _local, _key, _sorted, _dtMin }) b?.Release();
+            Pos = Vel = Acc = GasState = GasAcc = GasExtra = BHState = null;
             _cellCount = _blockSums = _local = _key = _sorted = _dtMin = null;
         }
     }

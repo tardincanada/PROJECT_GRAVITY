@@ -13,6 +13,7 @@ namespace Gravity
         public const int Bulge = 2;
         public const int Gas = 3;
         public const int YoungStar = 4;   // estrela que nasceu do gás durante a simulação
+        public const int BlackHole = 6;   // buraco negro supermassivo (Vel.w = 6 + fração de Eddington)
         public const int Globular = 5;    // aglomerado globular nascido do gás muito denso (um corpo representa o aglomerado inteiro)
     }
 
@@ -22,14 +23,15 @@ namespace Gravity
         public readonly List<Vector4> GasPos = new List<Vector4>(), GasVel = new List<Vector4>(), GasState = new List<Vector4>();
         public readonly List<float> GasZ = new List<float>();   // metalicidade (unidades solares)
         public readonly List<Vector4> Pos = new List<Vector4>(), Vel = new List<Vector4>();
+        public readonly List<Vector4> BHPos = new List<Vector4>(), BHVel = new List<Vector4>();   // vão no fim dos buffers
 
-        public int Count => GasPos.Count + Pos.Count;
+        public int Count => GasPos.Count + Pos.Count + BHPos.Count;
 
         public NBodySim Build(float softening, GasParams gas)
         {
             var p = new List<Vector4>(Count); var v = new List<Vector4>(Count);
-            p.AddRange(GasPos); p.AddRange(Pos);
-            v.AddRange(GasVel); v.AddRange(Vel);
+            p.AddRange(GasPos); p.AddRange(Pos); p.AddRange(BHPos);
+            v.AddRange(GasVel); v.AddRange(Vel); v.AddRange(BHVel);
             // h inicial dentro dos limites da grade de vizinhos
             var s = new List<Vector4>(GasState.Count);
             foreach (var g in GasState)
@@ -37,7 +39,7 @@ namespace Gravity
                 float h = Mathf.Clamp(g.z, gas.HMin, gas.HMax);
                 s.Add(new Vector4(g.x, g.y, h, h));
             }
-            return new NBodySim(p, v, softening, GasPos.Count, s, gas, GasZ);
+            return new NBodySim(p, v, softening, GasPos.Count, s, gas, GasZ, BHPos.Count);
         }
     }
 
@@ -56,6 +58,7 @@ namespace Gravity
         // gás: disco exponencial fino (GasSphere = false) ou esfera de Hernquist em equilíbrio hidrostático (nuvem)
         public float GasMass, GasRd, GasZ0, GasRmax, GasTemp;
         public float GasMetallicity;          // em unidades solares (0 = primordial)
+        public float BHMass;                  // buraco negro central (10^10 Msol); 0 = sem buraco negro
         public bool GasSphere;
         public float GasA, GasRt, GasSpin;   // esfera: escala, corte e rotação (fração da velocidade circular)
         public int NHalo, NDisk, NBulge, NGas;
@@ -73,7 +76,7 @@ namespace Gravity
                 HaloMass = 120f, HaloA = 60f, HaloRt = 250f,
                 DiskMass = 5f, DiskRd = 10f, DiskZ0 = 1f, DiskRmax = 60f,
                 BulgeMass = 1f, BulgeA = 2f, BulgeRt = 20f,
-                GasMass = 0.8f, GasRd = 15f, GasZ0 = 0.4f, GasRmax = 70f, GasTemp = 1e4f, GasMetallicity = 1f,
+                GasMass = 0.8f, GasRd = 15f, GasZ0 = 0.4f, GasRmax = 70f, GasTemp = 1e4f, GasMetallicity = 1f, BHMass = 0.01f,
                 ToomreQ = 1.3f,
                 NHalo = nh, NDisk = nd, NBulge = nb, NGas = ng,
                 SpinAxis = Vector3.up,
@@ -91,7 +94,7 @@ namespace Gravity
             return new GalaxySpec
             {
                 HaloMass = 120f, HaloA = 60f, HaloRt = 250f,
-                GasSphere = true, GasMass = 24f, GasA = 60f, GasRt = 250f, GasSpin = 0.3f,
+                GasSphere = true, GasMass = 24f, GasA = 60f, GasRt = 250f, GasSpin = 0.3f, BHMass = 0.001f,
                 NHalo = nh, NGas = ng,
                 SpinAxis = Vector3.up,
                 Seed = seed,
@@ -282,6 +285,11 @@ namespace Gravity
                 }
             }
             Place(pos, vel, start); Place(b.GasPos, b.GasVel, gasStart);
+            if (s.BHMass > 0)
+            {
+                b.BHPos.Add(new Vector4(s.Position.x, s.Position.y, s.Position.z, s.BHMass));
+                b.BHVel.Add(new Vector4(s.Velocity.x, s.Velocity.y, s.Velocity.z, BodyType.BlackHole));
+            }
         }
 
         // ---------- perfis ----------

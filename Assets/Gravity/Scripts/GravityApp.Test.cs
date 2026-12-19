@@ -39,6 +39,7 @@ namespace Gravity
         /// <summary>Desenha a vista do monitor (com o painel) num arquivo PNG.</summary>
         public void TestRender(string path, int width, int height, float yaw, float pitch, float dist, bool panel = true)
         {
+            if (_sim != null) { _sim.RequestBlackHoleInfo(); UnityEngine.Rendering.AsyncGPUReadback.WaitAllRequests(); }
             var rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32) { antiAliasing = 4 };
             _cam.targetTexture = rt;
             _yaw = yaw; _pitch = pitch; _camDist = dist;

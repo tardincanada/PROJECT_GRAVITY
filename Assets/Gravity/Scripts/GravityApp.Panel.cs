@@ -15,7 +15,7 @@ namespace Gravity
         GameObject _rayGo;
         Transform _cursor;   // ponto onde o raio toca o painel (VR)
 
-        const float PanelW = 100f, PanelH = 158f;
+        const float PanelW = 100f, PanelH = 164f;
 
         void BuildPanel()
         {
@@ -203,6 +203,13 @@ namespace Gravity
             y += 11f;
             if (_scenario == Scenario.Primordial)
                 p.Text(new Rect(x, y, w, 4.5f), Loc.T("Hidrogênio 75%, hélio 25%, lítio em traços", "Hydrogen 75%, helium 25%, traces of lithium"), 2.5f, UiPanel.TextDim);
+            y += 5f;
+            if (_sim != null && _sim.NBH > 0)
+            {
+                string bh = Loc.F(Loc.T("Buracos negros: {0} · maior {1} · acreção {2:0}% de Eddington", "Black holes: {0} · largest {1} · accretion {2:0}% of Eddington"),
+                    _sim.BHAlive, FormatSolarMass(_sim.BHMaxMassSun), _sim.BHMaxEdd * 100f);
+                p.Text(new Rect(x, y, w, 4.5f), bh, 2.3f, UiPanel.TextDim);
+            }
             y += 6f;
 
             p.Text(new Rect(x, y, w, 5), Loc.T("Precisão (corpos simulados)", "Precision (simulated bodies)"), 3f, UiPanel.TextDim);
@@ -272,6 +279,12 @@ namespace Gravity
             else if (layer == Layer.Speed)
                 p.Text(new Rect(x, y, w, 4.5f), Loc.T("Em relação ao centro da simulação", "Relative to the simulation center"), 2.4f, UiPanel.TextDim);
             return y + 6f;
+        }
+
+        static string FormatSolarMass(float m)
+        {
+            if (m >= 1e9f) return Loc.F(Loc.T("{0:0.0} bilhões Msol", "{0:0.0} billion Msun"), m / 1e9f);
+            return Loc.F(Loc.T("{0:0} milhões Msol", "{0:0} million Msun"), m / 1e6f);
         }
 
         static string FormatValue(float v, bool log)

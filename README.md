@@ -43,9 +43,16 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - Poeira: massa de metais do gás numa grade 3D de 128³; as estrelas atrás dela ficam mais fracas e avermelhadas (τ ≈ N_H · Z / 1,96·10²¹ cm⁻²).
 - Camada de metalicidade.
 
+## Marco 4: buracos negros
+
+- Buraco negro supermassivo no centro de cada galáxia pronta (100 milhões Msol) e uma semente de 10 milhões na nuvem primordial.
+- Acreção de Bondi (reforçada 100×, porque a simulação não resolve o gás perto do buraco), limitada pelo limite de Eddington; o gás é engolido em partículas inteiras.
+- Energia devolvida ao gás (AGN): 0,5% da massa engolida vira calor no gás em volta.
+- Atrito dinâmico aproximado (mantém o buraco no centro da galáxia) e fusão de buracos negros quando se encontram presos um ao outro.
+- No desenho: violeta calmo, brilha forte quando engole gás. O painel mostra quantos há, o maior e a acreção em % de Eddington.
+
 ## Próximos marcos
 
-4. Buracos negros na simulação (acreção, fusões, energia devolvida).
 5. Modos de 1 e 50 milhões de anos-luz; gravidade por árvore (grupos distantes como uma unidade) e passos de tempo individuais (corpos rápidos atualizados mais vezes).
 6. Sandbox: espaço vazio e posicionamento de galáxias, aglomerados, buracos negros e gás.
 7. Modo voxels (opcional): grade adaptativa de blocos 4×4×4 só onde há matéria, brilho e opacidade por camada, ray marching.

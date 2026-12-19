@@ -1,0 +1,202 @@
+// Buracos negros supermassivos: acreção de gás, energia devolvida ao gás (AGN), atrito dinâmico e fusões.
+// Os buracos negros são os _NBH últimos corpos de verdade (índices _BHStart ... _BHStart + _NBH - 1), tipo 6.
+// Vel.w = 6 + fração de Eddington (0 a 0,999), usada no desenho para o brilho do disco de acreção.
+// BHState[b] = (massa engolida neste passo, fração de Eddington, soma dos pesos do gás, energia devolvida neste passo).
+
+#pragma kernel BHGather
+#pragma kernel BHMerge
+#pragma kernel BHFeedback
+
+#define THREADS 256
+
+RWStructuredBuffer<float4> _Pos;
+RWStructuredBuffer<float4> _Vel;
+RWStructuredBuffer<float4> _GasState;
+RWStructuredBuffer<float4> _GasExtra;
+RWStructuredBuffer<float4> _BHState;
+
+uint _N;             // corpos nos buffers
+uint _NGas;
+uint _BHStart, _NBH;
+float _G;
+float _Dt;
+float _Time;
+float _Gamma;
+float _HBH;          // raio do núcleo de acreção (kly)
+float _RDF;          // raio do atrito dinâmico (kly)
+float _TDF;          // tempo de frenagem do atrito dinâmico (Myr)
+float _Alpha;        // reforço da taxa de Bondi (resolução limitada: o gás perto do buraco é mais denso do que a simulação vê)
+float _TSalpeter;    // M / taxa de Eddington (Myr), ~45 Myr com eficiência radiativa de 10%
+float _FeedbackE;    // energia devolvida por unidade de massa engolida (ε_f · ε_r · c², unidades do código)
+float _CoolOff;
+float _MergeDist;    // distância de fusão (kly)
+uint _Seed;
+
+float Rand(uint i)
+{
+    uint h = i * 747796405u + _Seed * 2891336453u;
+    h = ((h >> ((h >> 28) + 4)) ^ h) * 277803737u;
+    h = (h >> 22) ^ h;
+    return h / 4294967296.0;
+}
+
+groupshared float4 shA[THREADS];
+groupshared float4 shB[THREADS];
+groupshared float4 shC[THREADS];
+
+float W(float r, float h)
+{
+    float q = r / h;
+    float s = 1.0 / (3.14159265 * h * h * h);
+    if (q < 1) return s * (1 - 1.5 * q * q + 0.75 * q * q * q);
+    if (q < 2) { float t = 2 - q; return s * 0.25 * t * t * t; }
+    return 0;
+}
+
+bool IsGas(uint i) { float t = floor(_Vel[i].w); return i < _NGas && t > 2.5 && t < 3.5; }
+
+// Um grupo por buraco negro: soma o gás em volta (densidade, som, velocidade) e a velocidade média das estrelas e
+// matéria escura perto dele (atrito dinâmico).
+[numthreads(THREADS, 1, 1)]
+void BHGather(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint b = gid.x;
+    uint bi = _BHStart + b;
+    float4 bp = _Pos[bi];
+    float4 bv = _Vel[bi];
+    float4 accA = 0;   // gás: Σ mW, Σ mW·cs², Σ mW·v (xy)
+    float4 accB = 0;   // gás: Σ mW·vz ; todos: Σ m (perto), Σ m v (x, y)
+    float4 accC = 0;   // todos: Σ m vz
+    if (bv.w >= 0)
+    {
+        for (uint i = gi; i < _N; i += THREADS)
+        {
+            if (i == bi) continue;
+            float4 p = _Pos[i];
+            if (p.w <= 0) continue;
+            float4 v = _Vel[i];
+            float r = length(p.xyz - bp.xyz);
+            if (IsGas(i) && r < 2 * _HBH)
+            {
+                float mw = p.w * W(r, _HBH);
+                float cs2 = _Gamma * (_Gamma - 1) * max(_GasState[i].x, 0);
+                accA += float4(mw, mw * cs2, mw * v.x, mw * v.y);
+                accB.x += mw * v.z;
+            }
+            if (r < _RDF && floor(v.w) < 5.5)
+            {
+                accB.y += p.w;
+                accB.zw += p.w * v.xy;
+                accC.x += p.w * v.z;
+            }
+        }
+    }
+    shA[gi] = accA; shB[gi] = accB; shC[gi] = accC;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint s = THREADS / 2; s > 0; s >>= 1)
+    {
+        if (gi < s) { shA[gi] += shA[gi + s]; shB[gi] += shB[gi + s]; shC[gi] += shC[gi + s]; }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gi != 0) return;
+    if (bv.w < 0) { _BHState[b] = 0; return; }
+
+    float4 A = shA[0], B = shB[0], C = shC[0];
+    float M = bp.w;
+    float dM = 0, edd = 0;
+    if (A.x > 0)
+    {
+        float rho = A.x;                                  // densidade do gás no buraco (núcleo SPH)
+        float cs2 = A.y / A.x;
+        float3 vg = float3(A.z, A.w, B.x) / A.x;
+        float v2 = dot(bv.xyz - vg, bv.xyz - vg);
+        float bondi = _Alpha * 4 * 3.14159265 * _G * _G * M * M * rho / pow(max(cs2 + v2, 1e-6), 1.5);
+        float eddRate = M / _TSalpeter;
+        float mdot = min(bondi, eddRate);
+        edd = mdot / eddRate;
+        // não engole mais que um quarto do gás dentro do núcleo num passo
+        dM = min(mdot * _Dt, 0.25 * A.x * (4.0 / 3.0) * 3.14159265 * 8 * _HBH * _HBH * _HBH);
+    }
+    // atrito dinâmico: a velocidade do buraco tende à das estrelas e da matéria escura em volta (sozinho ele não
+    // afundaria: os corpos de matéria escura da simulação são pesados demais para frear um objeto deste tamanho)
+    if (B.y > 0)
+    {
+        float3 vloc = float3(B.z, B.w, C.x) / B.y;
+        bv.xyz += (vloc - bv.xyz) * min(1.0, _Dt / _TDF);
+    }
+    // massa engolida: a quantidade de movimento do gás passa para o buraco
+    if (dM > 0)
+    {
+        float3 vg = float3(A.z, A.w, B.x) / A.x;
+        bv.xyz = (bv.xyz * M + vg * dM) / (M + dM);
+        bp.w = M + dM;
+        _Pos[bi] = bp;
+    }
+    bv.w = 6.0 + min(0.999, edd);
+    _Vel[bi] = bv;
+    _BHState[b] = float4(dM, edd, A.x, dM * _FeedbackE);
+}
+
+// Fusões: dois buracos negros mais perto que _MergeDist e presos um ao outro viram um só (massa e momento somados).
+[numthreads(1, 1, 1)]
+void BHMerge(uint3 id : SV_DispatchThreadID)
+{
+    for (uint a = 0; a < _NBH; a++)
+    {
+        uint ia = _BHStart + a;
+        float4 pa = _Pos[ia], va = _Vel[ia];
+        if (va.w < 0) continue;
+        for (uint b = a + 1; b < _NBH; b++)
+        {
+            uint ib = _BHStart + b;
+            float4 pb = _Pos[ib], vb = _Vel[ib];
+            if (vb.w < 0) continue;
+            float d = length(pa.xyz - pb.xyz);
+            float dv2 = dot(va.xyz - vb.xyz, va.xyz - vb.xyz);
+            if (d < _MergeDist && dv2 < 2 * _G * (pa.w + pb.w) / max(d, 0.05))
+            {
+                float m = pa.w + pb.w;
+                pa.xyz = (pa.xyz * pa.w + pb.xyz * pb.w) / m;
+                va.xyz = (va.xyz * pa.w + vb.xyz * pb.w) / m;
+                pa.w = m;
+                _Pos[ia] = pa; _Vel[ia] = va;
+                _Pos[ib] = float4(1e6, 1e6, 1e6, 0);
+                _Vel[ib] = float4(0, 0, 0, -1);   // some (vira corpo vazio)
+                _BHState[b] = 0;
+            }
+        }
+    }
+}
+
+// Cada partícula de gás perto de um buraco negro recebe a sua parte da energia, e é engolida inteira com probabilidade igual à sua parte da massa engolida\n// (tirar um pouquinho de massa a cada passo deixava partículas quase sem massa, que disparavam).
+[numthreads(THREADS, 1, 1)]
+void BHFeedback(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _NGas || !IsGas(i)) return;
+    float4 p = _Pos[i];
+    float pswallow = 0, du = 0;
+    for (uint b = 0; b < _NBH; b++)
+    {
+        float4 st = _BHState[b];
+        if (st.z <= 0 || st.x <= 0) continue;
+        float r = length(_Pos[_BHStart + b].xyz - p.xyz);
+        if (r >= 2 * _HBH) continue;
+        float w = W(r, _HBH) / st.z;     // fração deste gás no núcleo, por unidade de massa
+        pswallow += st.x * w;
+        du += st.w * w;
+    }
+    if (pswallow <= 0 && du <= 0) return;
+    if (Rand(i) < pswallow)
+    {
+        _Pos[i] = float4(1e6, 1e6, 1e6, 0);   // engolida: vira corpo vazio
+        _Vel[i] = float4(0, 0, 0, -1);
+        return;
+    }
+    float4 s = _GasState[i];
+    s.x += du;
+    _GasState[i] = s;
+    float4 e = _GasExtra[i];
+    e.y = max(e.y, _Time + _CoolOff);
+    _GasExtra[i] = e;
+}

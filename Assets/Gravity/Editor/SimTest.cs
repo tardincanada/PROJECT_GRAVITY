@@ -46,6 +46,8 @@ namespace Gravity
                 if (All("gas")) { if (!Primordial()) code = 1; }
                 if (All("col") || only.Contains("prim")) Collision();
                 if (All("poeira")) DustPhotos();
+                if (All("bh")) { if (!BlackHoles()) code = 1; }
+                if (only.Contains("bhdiag")) BHDiag();
             }
             catch (Exception e)
             {
@@ -151,8 +153,11 @@ namespace Gravity
         static bool Isolated()
         {
             using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Isolated, 65536, 0.5f);
+            if (Environment.GetEnvironmentVariable("GRAVITY_TEST_NOBH") == "1") sim.BlackHolePhysics = false;
             sim.Gas.Cooling = false;   // sem resfriamento a energia total (com a térmica) deve se conservar
             sim.Gas.StarFormation = false;
+            sim.BlackHoleFeedback = false;
+            sim.BlackHolePhysics = false;   // este teste é do gás e da gravidade
             sim.Energy(out double k0, out double w0, out double t0);
             double e0 = k0 + w0 + t0;
             var d0 = Disk(sim, BodyType.Disk); var g0 = Disk(sim, BodyType.Gas);
@@ -212,6 +217,8 @@ namespace Gravity
             using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Primordial, 32768, 0.5f);
             sim.Gas.Cooling = false;
             sim.Gas.StarFormation = false;
+            sim.BlackHoleFeedback = false;
+            sim.BlackHolePhysics = false;   // este teste é do gás e da gravidade
             var g0 = Gas(sim);
             Log($"hidro t=0: gás R_meia-massa {g0.HalfR:0.0} kly, T média {g0.MeanT:0.00e+0} K");
             var g = g0;
@@ -252,6 +259,55 @@ namespace Gravity
         }
 
         /// <summary>Galáxia isolada de lado depois de 300 milhões de anos: com e sem poeira, e a camada de metalicidade.</summary>
+        /// <summary>Colisão com buracos negros: devem crescer engolindo gás e se fundir num só depois da fusão das galáxias.</summary>
+        static bool BlackHoles()
+        {
+            using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Collision, 32768, 0.6f);
+            Log($"bn: {sim.NBH} buracos negros, início no corpo {sim.BHStart}");
+            var p = new Vector4[sim.Count]; var v = new Vector4[sim.Count]; var st = new Vector4[sim.NBH];
+            int alive = 0; float m0 = 0, mmax = 0;
+            for (int t = 0; t <= 1500; t += 250)
+            {
+                AdvanceTo(sim, t);
+                sim.Read(p, v); sim.BHState.GetData(st);
+                alive = 0; mmax = 0; float edd = 0; string pos = "";
+                for (int b = 0; b < sim.NBH; b++)
+                {
+                    var q = p[sim.BHStart + b];
+                    if (q.w <= 0) continue;
+                    alive++; mmax = Mathf.Max(mmax, q.w); edd = Mathf.Max(edd, st[b].y);
+                    pos += $" ({q.x:0},{q.y:0},{q.z:0})";
+                }
+                if (t == 0) m0 = mmax;
+                Log($"bn t={t} Myr: {alive} vivos, maior {mmax * 1e10f / 1e6f:0} milhões Msol, Eddington máx {edd * 100:0.0}%, posições{pos}");
+            }
+            bool ok = true;
+            if (alive != 1) { Log("FALHA: os buracos negros não se fundiram depois da colisão"); ok = false; }
+            if (mmax <= m0 * 2.01f) { Log("AVISO: o buraco negro final quase não cresceu além da soma dos dois"); }
+            return ok;
+        }
+
+        static void BHDiag()
+        {
+            using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Isolated, 32768, 0.5f);
+            sim.Gas.Cooling = false; sim.Gas.StarFormation = false; sim.BlackHoleFeedback = false;
+            var p = new Vector4[sim.Count]; var v = new Vector4[sim.Count]; var s = new Vector4[sim.NGas]; var st = new Vector4[1];
+            for (int t = 0; t <= 40; t += 5)
+            {
+                AdvanceTo(sim, t);
+                sim.Read(p, v); sim.GasState.GetData(s); sim.BHState.GetData(st);
+                var bh = p[sim.BHStart]; var bv = v[sim.BHStart];
+                int iu = 0, iv = 0; float um = 0, vm = 0, mmin = 1e9f;
+                for (int i = 0; i < sim.NGas; i++)
+                {
+                    if (s[i].x > um) { um = s[i].x; iu = i; }
+                    float sp = ((Vector3)v[i]).magnitude; if (sp > vm) { vm = sp; iv = i; }
+                    mmin = Mathf.Min(mmin, p[i].w);
+                }
+                Log($"bhdiag t={t}: BH m={bh.w:0.00000} v=({bv.x:0.000},{bv.y:0.000},{bv.z:0.000}) w={bv.w:0.000} estado=({st[0].x:0.0e+0},{st[0].y:0.000},{st[0].z:0.0e+0},{st[0].w:0.0e+0}) | u max {um:0.0e+0} no gás {iu} a {((Vector3)p[iu] - (Vector3)bh).magnitude:0.00} kly, m={p[iu].w:0.0e+0} | v max {vm:0.00} no {iv} a {((Vector3)p[iv] - (Vector3)bh).magnitude:0.00} | m mín {mmin:0.0e+0}");
+            }
+        }
+
         static void DustPhotos()
         {
             var go = new GameObject("Teste poeira");
