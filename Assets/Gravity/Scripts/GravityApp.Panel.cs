@@ -13,6 +13,7 @@ namespace Gravity
         bool _mouseHeldPrev, _pressOnPanel;
         Mesh _rayMesh;
         GameObject _rayGo;
+        Transform _cursor;   // ponto onde o raio toca o painel (VR)
 
         const float PanelW = 100f, PanelH = 158f;
 
@@ -38,7 +39,15 @@ namespace Gravity
             _rayMesh.colors = new[] { new Color(1f, 1f, 1f), new Color(0.3f, 0.6f, 1f) };
             _rayMesh.SetIndices(new[] { 0, 1 }, MeshTopology.Lines, 0);
             _rayGo.AddComponent<MeshFilter>().sharedMesh = _rayMesh;
-            _rayGo.AddComponent<MeshRenderer>().sharedMaterial = _unlit;
+            // raio e cursor por cima do painel (o painel também é desenhado por cima de tudo)
+            var rayMat = new Material(Shader.Find("Gravity/Overlay")) { renderQueue = 4002 };
+            _rayGo.AddComponent<MeshRenderer>().sharedMaterial = rayMat;
+            var cur = new GameObject("Cursor");
+            _cursor = cur.transform;
+            cur.AddComponent<MeshFilter>().sharedMesh = SphereMesh(new Color(1f, 0.85f, 0.3f));
+            cur.AddComponent<MeshRenderer>().sharedMaterial = new Material(Shader.Find("Gravity/Overlay")) { renderQueue = 4003 };
+            _cursor.localScale = Vector3.one * 0.009f;
+            cur.SetActive(false);
             _rayGo.SetActive(false);
         }
 
@@ -82,6 +91,7 @@ namespace Gravity
         bool DesktopPointer()
         {
             _rayGo.SetActive(false);
+            _cursor.gameObject.SetActive(false);
             if (!AppInput.MouseState(out var mp, out bool held)) { _panel.PointerValid = false; return false; }
             bool pressed = held && !_mouseHeldPrev;
             _mouseHeldPrev = held;
@@ -98,7 +108,7 @@ namespace Gravity
 
         void VRPointer(AppInput.Hand R)
         {
-            if (!R.Valid) { _panel.PointerValid = false; _rayGo.SetActive(false); return; }
+            if (!R.Valid) { _panel.PointerValid = false; _rayGo.SetActive(false); _cursor.gameObject.SetActive(false); return; }
             var o = _rig.TransformPoint(R.AimValid ? R.AimPosition : R.Position);
             var dir = (_rig.rotation * (R.AimValid ? R.AimRotation : R.Rotation)) * Vector3.forward;
             var ray = new Ray(o, dir);
@@ -109,6 +119,8 @@ namespace Gravity
             _panel.PressedThisFrame = onPanel && R.TriggerDown;
             _panel.Held = onPanel && R.Trigger;
             _rayGo.SetActive(true);
+            _cursor.gameObject.SetActive(onPanel);
+            if (onPanel) _cursor.position = o + dir * dist;
             _rayMesh.vertices = new[] { o, o + dir * (onPanel ? dist : 0.6f) };
             _rayMesh.bounds = new Bounds(o, Vector3.one * 4f);
         }
