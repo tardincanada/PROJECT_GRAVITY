@@ -86,6 +86,12 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - Ultravioleta: estrelas jovens e gás ionizado morno; a poeira tapa 2,5 vezes mais.
 - Raios X: gás acima de 1 milhão de K (supernovas, halo quente, choques de colisão) e buracos negros engolindo gás. No buraco negro de perto, só a parte quente de dentro do disco, com o Doppler bem marcado.
 
+## Teia cósmica
+
+- Modo 50 milhões de anos-luz → "Teia cósmica": universo de Einstein-de Sitter (H0 = 70 km/s/Mpc) numa esfera de 50 milhões de anos-luz (medida hoje), de z = 30 (54 milhões de anos após o Big Bang) até hoje (9,3 bilhões de anos neste modelo sem energia escura).
+- Condições iniciais: campo gaussiano com P(k) ∝ k^-2,5 gerado por FFT 3D; aproximação de Zel'dovich (deslocamentos e velocidades) mais a expansão de Hubble. Só matéria escura: 64³ pontos na esfera (~137 mil corpos) ou 128³ (~1,1 milhão) na precisão máxima.
+- Vista comóvel (acompanha a expansão); cores pela densidade em relação à média do universo naquele instante (0,03 a 3 mil vezes); o painel mostra o redshift e a idade do universo.
+
 ## Ideias para depois
 
 - Meia resolução no modo voxels e no buraco negro de perto, para aliviar o Quest.

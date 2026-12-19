@@ -74,7 +74,17 @@ namespace Gravity
         public struct Range { public float Min, Max; }
 
         /// <summary>Faixa da barra de cores (no valor da camada; em escala log, os extremos em potência de 10).</summary>
+        /// <summary>Multiplica a faixa das camadas de densidade (a teia cósmica é milhões de vezes menos densa que uma galáxia).</summary>
+        public static float DensityRangeScale = 1f;
+
         public static Range RangeFor(Layer layer, bool log)
+        {
+            var r = RangeBase(layer, log);
+            if (layer >= Layer.VisibleDensity && layer <= Layer.TotalDensity) { r.Min *= DensityRangeScale; r.Max *= DensityRangeScale; }
+            return r;
+        }
+
+        static Range RangeBase(Layer layer, bool log)
         {
             switch (layer)
             {

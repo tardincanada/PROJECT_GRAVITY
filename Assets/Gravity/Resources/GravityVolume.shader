@@ -122,7 +122,8 @@ Shader "Gravity/Volume"
                         {
                             float dens = m / vol;
                             float v = _Layer <= 3 ? Norm(dens * 10.0) : Ch(b, vx, 6) / m;
-                            float a = 1 - exp(-dens * 40.0 * dsKly * _Opacity);
+                            // densidades: opacidade pela posição na barra (funciona em qualquer escala, da galáxia à teia cósmica)
+                            float a = _Layer <= 3 ? 1 - exp(-v * v * v * 0.25 * _Opacity) : 1 - exp(-dens * 40.0 * dsKly * _Opacity);
                             col += T * Ramp(v) * a * _Brightness;
                             T *= 1 - a;
                         }

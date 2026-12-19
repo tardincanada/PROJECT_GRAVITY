@@ -12,7 +12,7 @@ namespace Gravity
     /// </summary>
     public partial class GravityApp : MonoBehaviour
     {
-        public enum Scenario { Isolated, Collision, Primordial, Cluster, Sandbox, SandboxLarge, BlackHole }
+        public enum Scenario { Isolated, Collision, Primordial, Cluster, Sandbox, SandboxLarge, BlackHole, CosmicWeb }
 
         // ---------- Configuração ----------
 
@@ -25,7 +25,10 @@ namespace Gravity
         public static readonly int[] PrecisionBodiesLarge = { 262144, 524288, 1048576 };
         static readonly float[] PrecisionSofteningLarge = { 1.0f, 0.8f, 0.7f };
         public const float UniverseRadiusLarge = 25000f;     // modo 2: esfera de 50 milhões de anos-luz de diâmetro (kly)
-        public bool LargeMode => _scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge;
+        public bool LargeMode => _scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge || _scenario == Scenario.CosmicWeb;
+        bool Cosmic => _scenario == Scenario.CosmicWeb;
+        bool _wasCosmic;
+        Transform _content;   // filho do universo com o desenho; na teia cósmica é encolhido por 1/a (vista que acompanha a expansão)
         int[] Precisions => LargeMode ? PrecisionBodiesLarge : PrecisionBodies;
         float[] Softenings => LargeMode ? PrecisionSofteningLarge : PrecisionSoftening;
         public const float Dt = 0.5f;                        // passo máximo da simulação, Myr (com gás, a condição de Courant pode pedir menos)
@@ -93,7 +96,7 @@ namespace Gravity
             _bhView = bhGo.AddComponent<BlackHoleView>();
             _bhView.Init(_universe, _cam);
             bhGo.SetActive(false);
-            if (NBodySim.Supported) { _layers = new LayerField(); _dust = new DustField(); _particles.Dust = _dust; _voxels = new VoxelField(_universe); }
+            if (NBodySim.Supported) { _layers = new LayerField(); _dust = new DustField(); _particles.Dust = _dust; _voxels = new VoxelField(_content); }
             if (!NBodySim.Supported) _error = Loc.T("Esta placa de vídeo não roda compute shaders.", "This graphics card cannot run compute shaders.");
             else LoadScenario(_scenario);
         }
@@ -131,7 +134,9 @@ namespace Gravity
         {
             _universe = new GameObject("Universo").transform;
             var pg = new GameObject("Corpos");
-            pg.transform.SetParent(_universe, false);
+            _content = new GameObject("Conteúdo").transform;
+            _content.SetParent(_universe, false);
+            pg.transform.SetParent(_content, false);
             _particles = pg.AddComponent<ParticleRenderer>();
 
             // esfera-limite do modo 1 (três círculos)
@@ -221,6 +226,28 @@ namespace Gravity
             {
                 _precision = Mathf.Clamp(_precision, 0, Precisions.Length - 1);
                 _sim = BuildScenario(sc, Precisions[_precision], Softenings[_precision]);
+                _content.localScale = Vector3.one;
+                LayerField.DensityRangeScale = 1f;
+                if (sc == Scenario.CosmicWeb)
+                {
+                    // a teia é de matéria escura: mostra a matéria escura colorida pela densidade, e o tempo corre rápido
+                    _sim.DtMax = 5f;
+                    _particles.ShowDark = true;
+                    _particles.Layer = Layer.TotalDensity;
+                    _particles.LogScale = true;
+                    _particles.Brightness = 1.6f;
+                    _voxelView = false;   // a teia enche a esfera toda: a grade esparsa de voxels não cabe; fica nas partículas
+                    _speedIndex = Speeds.Length - 2;
+                }
+                else if (_wasCosmic)
+                {
+                    _particles.StarSize = 0.35f;
+                    _particles.Brightness = 0.4f;
+                    _particles.ShowDark = false;
+                    _particles.Layer = Layer.Normal;
+                    _speedIndex = NormalSpeed;
+                }
+                _wasCosmic = sc == Scenario.CosmicWeb;
                 _boundary.localScale = Vector3.one * (LargeMode ? UniverseRadiusLarge / UniverseRadius : 1f);
                 // grade de poeira em volta da região onde está o gás
                 _dust?.SetBox(Vector3.zero, sc == Scenario.Collision ? 400f : 160f);
@@ -267,6 +294,14 @@ namespace Gravity
                 gas = GasParams.Default(4f);
                 gas.HMin = 0.4f; gas.MaxR = 4; gas.HMax = 8f;   // gás de fora rarefeito: h grande, busca mais larga; h mínimo de mil anos-luz até existir formação de estrelas (marco 3)
                 GalaxyBuilder.Add(GalaxySpec.PrimordialCloud(n, 5), b);
+            }
+            else if (sc == Scenario.CosmicWeb)
+            {
+                // grade de 64³ (≈137 mil corpos) ou 128³ (≈1,1 milhão) dentro da esfera; amolecimento físico ~1/40 do espaçamento
+                int grid = n >= 1000000 ? 128 : 64;
+                Cosmology.Build(b, grid, 6500f, 2024);
+                float spacingStart = 2f * Cosmology.RadiusToday / grid * Cosmology.AStart;
+                return b.Build(Mathf.Max(softening, spacingStart * 0.6f), gas);
             }
             else if (sc == Scenario.Cluster)
             {
@@ -363,7 +398,7 @@ namespace Gravity
             else
             {
                 _universe.position = Vector3.zero;
-                _camDist = _scenario == Scenario.BlackHole ? 4.5f : _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 2.6f : 1.7f;
+                _camDist = _scenario == Scenario.CosmicWeb ? 16f : _scenario == Scenario.BlackHole ? 4.5f : _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 2.6f : 1.7f;
                 _yaw = 0f; _pitch = _scenario == Scenario.BlackHole ? 6f : 25f;
             }
         }
@@ -437,9 +472,21 @@ namespace Gravity
         /// <summary>Recalcula a camada escolhida (valores por corpo na GPU) e passa as faixas ao desenho.</summary>
         void UpdateLayer()
         {
-            if (_sim != null && _layers != null && _particles.Layer != Layer.Normal) _layers.Compute(_sim, _particles.Layer, 2f);
+            if (Cosmic && _sim != null)
+            {
+                // vista comóvel: o desenho encolhe na mesma proporção em que o universo cresce
+                float a = Cosmology.ScaleFactor(Cosmology.TStart + _sim.TimeMyr);
+                _content.localScale = Vector3.one / a;
+                // cada corpo é um aglomerado de matéria escura de ~1 bilhão de massas solares: brilho do tamanho da grade (comóvel)
+                _particles.StarSize = 40f * a;
+                // cores pela densidade em relação à média do universo naquele instante (a média física cai como 1/a³):
+                // de 0,03 a 3 mil vezes a média
+                LayerField.DensityRangeScale = 1.17e-4f / (a * a * a);
+                if (_voxels != null) _voxels.BoxSize = 2.1f * Cosmology.RadiusToday * a;
+            }
+            if (_sim != null && _layers != null && _particles.Layer != Layer.Normal) _layers.Compute(_sim, _particles.Layer, Cosmic ? 350f * Cosmology.ScaleFactor(Cosmology.TStart + _sim.TimeMyr) : 2f);
             if (_sim != null && _dust != null && _particles.ShowDust && _particles.Layer == Layer.Normal && !_voxelView) _dust.Compute(_sim);
-            bool vox = _voxelView && _sim != null && _voxels != null;
+            bool vox = _voxelView && _sim != null && _voxels != null && !Cosmic;
             if (vox) _voxels.Compute(_sim, _layers.Values, _particles.Layer, _particles.LogScale);
             if (_voxels != null) _voxels.Visible = vox;
             _particles.gameObject.SetActive(!vox);

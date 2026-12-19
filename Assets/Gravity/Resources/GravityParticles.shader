@@ -151,6 +151,8 @@ Shader "Gravity/Particles"
                         ? (log10(max(value, 1e-30)) - log10(_RangeMin)) / (log10(_RangeMax) - log10(_RangeMin))
                         : (value - _RangeMin) / (_RangeMax - _RangeMin);
                     col = Ramp(t) * (dark ? 0.6 : 1.0);
+                    // densidades: o que é pouco denso fica tênue, para os filamentos e nós aparecerem contra os vazios
+                    if (_Layer <= 3) col *= 0.12 + 0.88 * saturate(t) * saturate(t);
                     bright = _Brightness * 0.8 * (gas ? min(1.0, (1.2 * 1.2) / (size * size)) : 1.0);
                 }
                 else if (gas)

@@ -55,6 +55,7 @@ namespace Gravity
                 if (All("buraco")) BlackHoleViewTest();
                 if (All("faixas")) BandTest();
                 if (only.Contains("voxpos")) VoxelPositionTest();
+                if (All("teia")) CosmicWebTest();
             }
             catch (Exception e)
             {
@@ -576,6 +577,42 @@ namespace Gravity
                     app.TestRender(Path.Combine(_outDir, $"voxpos_voxels_{yaw:0}_{pitch:0}.png"), 1200, 700, yaw, pitch, 2.0f, false);
                 }
                 Log("fotos: voxpos_*");
+            }
+            finally
+            {
+                app?.Sim?.Dispose();
+                foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        /// <summary>Teia cósmica: fotos em z = 30, 5, 2, 1 e 0 (vista comóvel), com a densidade total; e em voxels no fim.</summary>
+        static void CosmicWebTest()
+        {
+            var go = new GameObject("Teste teia");
+            GravityApp app = null;
+            try
+            {
+                app = go.AddComponent<GravityApp>();
+                app.Init();
+                Loc.Lang = Loc.Pt;
+                app.Precision = 0;
+                var sw = Stopwatch.StartNew();
+                app.LoadScenario(GravityApp.Scenario.CosmicWeb);
+                Log($"teia: {app.Sim.Active} corpos, montada em {sw.Elapsed.TotalSeconds:0.0} s; começo {Cosmology.TStart:0} milhões de anos após o Big Bang, hoje = {Cosmology.T0:0}");
+                foreach (float z in new[] { 30f, 5f, 2f, 1f, 0f })
+                {
+                    double t = Cosmology.T0 * Math.Pow(1 + z, -1.5) - Cosmology.TStart;
+                    sw.Restart();
+                    app.TestAdvanceTo(Math.Max(0, t));
+                    Sync(app.Sim);
+                    app.TestRender(Path.Combine(_outDir, $"teia_z{z:0}.png"), 1600, 900, 20f, 25f, 16f, z == 0f);
+                    Log($"teia z={z}: {sw.Elapsed.TotalSeconds:0} s, {app.Sim.Steps} subpassos");
+                }
+                app.TestVoxels = true;
+                app.TestRender(Path.Combine(_outDir, "teia_z0_voxels.png"), 1600, 900, 20f, 25f, 16f, false);
+                app.TestVoxels = false;
+                app.TestRender(Path.Combine(_outDir, "teia_z0_dentro.png"), 1600, 900, 20f, 10f, 4f, false);
             }
             finally
             {

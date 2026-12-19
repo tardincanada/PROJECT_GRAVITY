@@ -146,9 +146,11 @@ namespace Gravity
             // ---- tempo (sempre visível) ----
             p.Text(new Rect(x, y, w, 5), Loc.T("Tempo decorrido", "Elapsed time"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            string timeText = _sim != null ? Loc.Time(_sim.TimeMyr)
+            string timeText = (_sim != null && Cosmic)
+                ? Loc.F(Loc.T("z = {0:0.0} · universo com {1}", "z = {0:0.0} · universe {1} old"), 1f / Cosmology.ScaleFactor(Cosmology.TStart + _sim.TimeMyr) - 1f, Loc.Time(Cosmology.TStart + _sim.TimeMyr))
+                : _sim != null ? Loc.Time(_sim.TimeMyr)
                 : _scenario == Scenario.BlackHole ? Loc.F(Loc.T("{0:N0} M de tempo (GM/c³)", "{0:N0} M of time (GM/c³)"), _bhView.TimeM) : "-";
-            p.Text(new Rect(x, y, w, 7), timeText, 4.6f, UiPanel.TextCol);
+            p.Text(new Rect(x, y, w, 7), timeText, Cosmic ? 3.3f : 4.6f, UiPanel.TextCol);
             y += 8.5f;
             string speed = _paused ? Loc.T("Pausado", "Paused")
                 : _scenario == Scenario.BlackHole ? Loc.F(Loc.T("Ritmo do disco: ×{0:0.##}", "Disk pace: ×{0:0.##}"), Speeds[_speedIndex] / Speeds[NormalSpeed])
@@ -219,8 +221,9 @@ namespace Gravity
             }
             else
             {
-                if (p.Button(new Rect(x, y, hw, 9), Loc.T("Grupo de 12 galáxias", "Group of 12 galaxies"), _scenario == Scenario.Cluster, 2.5f)) LoadScenario(Scenario.Cluster);
-                if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Espaço vazio", "Empty space"), _scenario == Scenario.SandboxLarge, 2.6f)) { LoadScenario(Scenario.SandboxLarge); _tab = Tab.Create; }
+                if (p.Button(new Rect(x, y, tw, 9), Loc.T("12 galáxias", "12 galaxies"), _scenario == Scenario.Cluster, 2.5f)) LoadScenario(Scenario.Cluster);
+                if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("Teia cósmica", "Cosmic web"), _scenario == Scenario.CosmicWeb, 2.5f)) LoadScenario(Scenario.CosmicWeb);
+                if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Espaço vazio", "Empty space"), _scenario == Scenario.SandboxLarge, 2.5f)) { LoadScenario(Scenario.SandboxLarge); _tab = Tab.Create; }
                 y += 11f;
             }
             y += 11f;
@@ -281,7 +284,7 @@ namespace Gravity
             p.Text(new Rect(x, y, w, 5), Loc.T("Desenho", "Rendering"), 3f, UiPanel.TextDim);
             y += 5.5f;
             if (p.Button(new Rect(x, y, hw, 8), Loc.T("Partículas", "Particles"), !_voxelView, 2.8f)) _voxelView = false;
-            if (p.Button(new Rect(x + hw + 2f, y, hw, 8), Loc.T("Voxels", "Voxels"), _voxelView, 2.8f)) _voxelView = true;
+            if (p.Button(new Rect(x + hw + 2f, y, hw, 8), Cosmic ? Loc.T("Voxels (não na teia)", "Voxels (not in web)") : Loc.T("Voxels", "Voxels"), _voxelView && !Cosmic, 2.4f) && !Cosmic) _voxelView = true;
             y += 10f;
             if (_voxelView && _voxels != null)
             {
