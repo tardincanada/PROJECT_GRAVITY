@@ -6,6 +6,13 @@
 #pragma kernel KickDrift
 #pragma kernel Kick
 #pragma kernel Potential
+#pragma kernel DriftAll
+#pragma kernel KickClose
+#pragma kernel KickOpen
+#pragma kernel ActiveClear
+#pragma kernel ActiveBuild
+#pragma kernel AccelActive
+#pragma kernel ActiveArgs
 
 #define TILE 256
 
@@ -19,6 +26,23 @@ float _G;
 float _Dt;      // passo em Myr
 
 groupshared float4 sh[TILE];
+
+// ---------- passos de tempo individuais (em faixas) ----------
+// Cada corpo está numa faixa b: passo = _DtMax / 2^b. O passo grande (_DtMax) é dividido em 2^_K unidades;
+// _Sub conta as unidades já percorridas no passo grande. Um corpo termina o seu passo quando _Sub é múltiplo do seu
+// passo em unidades: só esses calculam forças e recebem os "chutes" de velocidade.
+RWStructuredBuffer<uint> _Bin;
+RWStructuredBuffer<float> _DtGas;    // passo pedido pelo gás (Courant), escrito em Gas.compute
+RWStructuredBuffer<uint> _BinMax;    // maior faixa usada (para a CPU saber quantas subdivisões rodar)
+uint _Sub;
+uint _K;
+uint _KAllowed;
+float _DtMax;
+float _EtaGrav;
+float _Eps;
+
+bool EndActive(uint i) { uint b = min(_Bin[i], _K); return (_Sub % (1u << (_K - b))) == 0; }
+float BinDt(uint b) { return _DtMax / (float)(1u << b); }
 
 [numthreads(TILE, 1, 1)]
 void Accel(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
@@ -39,7 +63,7 @@ void Accel(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
         }
         GroupMemoryBarrierWithGroupSync();
     }
-    _Acc[id.x] = float4(a * _G, 0);
+    if (EndActive(id.x)) _Acc[id.x] = float4(a * _G, 0);
 }
 
 // ---------- gás: pressão (GasAcc, calculada em Gas.compute) e resfriamento ----------
@@ -188,4 +212,133 @@ void Potential(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
     phi += _Pos[id.x].w * rsqrt(_Eps2);
     float4 a = _Acc[id.x];
     _Acc[id.x] = float4(a.xyz, phi * _G);
+}
+
+// Todos os corpos andam _Dt (vários subpassos de uma vez quando ninguém termina o passo no meio).
+[numthreads(TILE, 1, 1)]
+void DriftAll(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    float4 v = _Vel[i];
+    if (v.w < 0) return;
+    float4 p = _Pos[i];
+    p.xyz += v.xyz * _Dt;
+    _Pos[i] = p;
+}
+
+// Meio chute de fechamento de quem termina o passo agora (com a aceleração nova); gás: energia, resfriamento,
+// formação de estrelas no passo inteiro do corpo.
+[numthreads(TILE, 1, 1)]
+void KickClose(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    float4 v = _Vel[i];
+    if (v.w < 0 || !EndActive(i)) return;
+    float dt = BinDt(min(_Bin[i], _K));
+    v.xyz += TotalAcc(i) * (0.5 * dt);
+    if (IsGas(i))
+    {
+        float4 s = _GasState[i];
+        s.x = max(_UFloor, s.x + _GasAcc[i].w * (0.5 * dt));
+        float4 e = _GasExtra[i];
+        if (_Cooling > 0.5 && _Time >= e.y) s.x = Cool(s.x, s.y, dt, e.x);
+        _GasState[i] = s;
+        if (_SFEff > 0 && s.y > _SFDensity && s.x * _UToK < _SFTemp)
+        {
+            float tff = sqrt(3.0 * 3.14159265 / (32.0 * _G * s.y));
+            if (Rand(i) < 1.0 - exp(-_SFEff * dt / tff))
+            {
+                bool gc = s.y > _GCDensity && Rand(i + 977u) < _GCProb;
+                v.w = (gc ? 5.0 : 4.0) + frac(v.w);
+                e.z = _Time;
+                e.w = 0;
+                _GasExtra[i] = e;
+            }
+        }
+    }
+    _Vel[i] = v;
+}
+
+// Escolhe a faixa nova de quem terminou o passo (gravidade: 0,25·√(ε/|a|); gás: Courant) e dá o meio chute de abertura.
+// Uma faixa mais rasa (passo maior) só é aceita quando o tempo atual é múltiplo do passo novo.
+[numthreads(TILE, 1, 1)]
+void KickOpen(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    float4 v = _Vel[i];
+    if (v.w < 0 || !EndActive(i)) return;
+    float3 a = TotalAcc(i);
+    float need = _EtaGrav * sqrt(_Eps / max(length(a), 1e-12));
+    if (IsGas(i)) need = min(need, 0.8 * _DtGas[i]);
+    uint want = (uint)clamp(ceil(log2(max(_DtMax / max(need, 1e-9), 1.0))), 0.0, (float)_KAllowed);
+    uint old = min(_Bin[i], _K);
+    uint b = want;
+    if (want < old)
+    {
+        b = old;
+        for (uint k = want; k < old; k++)
+            if ((_Sub % (1u << (_K - k))) == 0) { b = k; break; }
+    }
+    b = min(b, _KAllowed);
+    _Bin[i] = b;
+    InterlockedMax(_BinMax[0], b);
+    float dt = BinDt(b);
+    v.xyz += a * (0.5 * dt);
+    _Vel[i] = v;
+    if (IsGas(i))
+    {
+        float4 s = _GasState[i];
+        s.x = max(_UFloor, s.x + _GasAcc[i].w * (0.5 * dt));
+        _GasState[i] = s;
+    }
+}
+// ---------- gravidade direta só de quem termina o passo ----------
+// Lista compacta dos corpos ativos; os grupos além do fim da lista saem logo (custo ∝ ativos × N, não N²).
+RWStructuredBuffer<uint> _ActiveList;
+RWStructuredBuffer<uint> _ActiveCount;
+RWBuffer<uint> _Args;   // argumentos do DispatchIndirect: grupos = ativos / 256
+
+[numthreads(1, 1, 1)]
+void ActiveArgs(uint3 id : SV_DispatchThreadID)
+{
+    uint c = _ActiveCount[0];
+    _Args[0] = max(1u, (c + TILE - 1) / TILE); _Args[1] = 1; _Args[2] = 1;
+}
+
+[numthreads(1, 1, 1)]
+void ActiveClear(uint3 id : SV_DispatchThreadID) { _ActiveCount[0] = 0; }
+
+[numthreads(TILE, 1, 1)]
+void ActiveBuild(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (_Vel[i].w < 0 || !EndActive(i)) return;
+    uint k;
+    InterlockedAdd(_ActiveCount[0], 1, k);
+    _ActiveList[k] = i;
+}
+
+[numthreads(TILE, 1, 1)]
+void AccelActive(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint count = _ActiveCount[0];   // só os grupos necessários são lançados (DispatchIndirect)
+    uint t = gid.x * TILE + gi;
+    uint i = t < count ? _ActiveList[t] : 0;
+    float3 p = _Pos[i].xyz;
+    float3 a = 0;
+    for (uint s = 0; s < _N; s += TILE)
+    {
+        sh[gi] = _Pos[s + gi];
+        GroupMemoryBarrierWithGroupSync();
+        [loop]
+        for (uint j = 0; j < TILE; j++)
+        {
+            float4 q = sh[j];
+            float3 d = q.xyz - p;
+            float inv = rsqrt(dot(d, d) + _Eps2);
+            a += d * (q.w * inv * inv * inv);
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (t < count) _Acc[i] = float4(a * _G, 0);
 }

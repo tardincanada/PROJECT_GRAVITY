@@ -46,12 +46,13 @@ namespace Gravity
         public double TimeMyr;
         public long Steps;
 
-        /// <summary>Maior passo que o gás aguenta (condição de Courant), lido da GPU com alguns quadros de atraso.</summary>
-        public float CourantDt { get; private set; } = float.PositiveInfinity;
 
         readonly ComputeShader _cs, _gas, _bh;
         readonly int _kBHGather, _kBHMerge, _kBHFeedback;
-        readonly int _kAcc, _kKD, _kK, _kPot;
+        readonly int _kAcc, _kKD, _kK, _kPot, _kDrift, _kKClose, _kKOpen, _kActClear, _kActBuild, _kAccAct;
+        ComputeBuffer _activeList, _activeCount, _args, _boomCount;
+        int _kActArgs;
+        ComputeBuffer _bin, _dtGas, _binMax;
         readonly int _kClear, _kCount, _kScanB, _kScanS, _kScanA, _kScatter, _kDens, _kForce, _kFbNorm, _kFbApply;
         ComputeBuffer _cellCount, _blockSums, _local, _key, _sorted, _dtMin;
         bool _readPending;
@@ -66,6 +67,8 @@ namespace Gravity
             if (_cs == null || _gas == null || _bh == null) throw new Exception("NBody, Gas ou BlackHoles.compute não encontrado em Resources");
             _kBHGather = _bh.FindKernel("BHGather"); _kBHMerge = _bh.FindKernel("BHMerge"); _kBHFeedback = _bh.FindKernel("BHFeedback");
             _kAcc = _cs.FindKernel("Accel"); _kKD = _cs.FindKernel("KickDrift"); _kK = _cs.FindKernel("Kick"); _kPot = _cs.FindKernel("Potential");
+            _kDrift = _cs.FindKernel("DriftAll"); _kKClose = _cs.FindKernel("KickClose"); _kKOpen = _cs.FindKernel("KickOpen");
+            _kActClear = _cs.FindKernel("ActiveClear"); _kActBuild = _cs.FindKernel("ActiveBuild"); _kAccAct = _cs.FindKernel("AccelActive"); _kActArgs = _cs.FindKernel("ActiveArgs");
             _kClear = _gas.FindKernel("HashClear"); _kCount = _gas.FindKernel("HashCount"); _kScanB = _gas.FindKernel("ScanBlocks");
             _kScanS = _gas.FindKernel("ScanSums"); _kScanA = _gas.FindKernel("ScanAdd"); _kScatter = _gas.FindKernel("HashScatter");
             _kDens = _gas.FindKernel("Density"); _kForce = _gas.FindKernel("Forces");
@@ -101,6 +104,13 @@ namespace Gravity
             _blockSums = new ComputeBuffer(TableSize / ScanBlock, 4);
             _local = new ComputeBuffer(ng, 4); _key = new ComputeBuffer(ng, 4); _sorted = new ComputeBuffer(ng, 4);
             _dtMin = new ComputeBuffer(1, 4);
+            _bin = new ComputeBuffer(Count, 4); _bin.SetData(new uint[Count]);
+            _dtGas = new ComputeBuffer(ng, 4); _dtGas.SetData(new float[ng]);
+            _boomCount = new ComputeBuffer(1, 4); _boomCount.SetData(new uint[1]);
+            _binMax = new ComputeBuffer(1, 4); _binMax.SetData(new uint[1]);
+            _activeList = new ComputeBuffer(Count, 4); _activeCount = new ComputeBuffer(1, 4);
+            _args = new ComputeBuffer(3, 4, ComputeBufferType.IndirectArguments); _args.SetData(new uint[] { 1, 1, 1 });
+            _cs.SetBuffer(_kActArgs, "_ActiveCount", _activeCount); _cs.SetBuffer(_kActArgs, "_Args", _args);
             BHState = new ComputeBuffer(Math.Max(1, NBH), 16);
             BHState.SetData(new Vector4[Math.Max(1, NBH)]);
             foreach (int k in new[] { _kBHGather, _kBHMerge, _kBHFeedback })
@@ -109,10 +119,12 @@ namespace Gravity
                 _bh.SetBuffer(k, "_GasExtra", GasExtra); _bh.SetBuffer(k, "_BHState", BHState);
             }
 
-            foreach (int k in new[] { _kAcc, _kKD, _kK, _kPot })
+            foreach (int k in new[] { _kAcc, _kKD, _kK, _kPot, _kDrift, _kKClose, _kKOpen, _kActClear, _kActBuild, _kAccAct })
             {
                 _cs.SetBuffer(k, "_Pos", Pos); _cs.SetBuffer(k, "_Vel", Vel); _cs.SetBuffer(k, "_Acc", Acc);
                 _cs.SetBuffer(k, "_GasState", GasState); _cs.SetBuffer(k, "_GasAcc", GasAcc); _cs.SetBuffer(k, "_GasExtra", GasExtra);
+                _cs.SetBuffer(k, "_Bin", _bin); _cs.SetBuffer(k, "_DtGas", _dtGas); _cs.SetBuffer(k, "_BinMax", _binMax);
+                _cs.SetBuffer(k, "_ActiveList", _activeList); _cs.SetBuffer(k, "_ActiveCount", _activeCount);
             }
             foreach (int k in new[] { _kClear, _kCount, _kScanB, _kScanS, _kScanA, _kScatter, _kDens, _kForce, _kFbNorm, _kFbApply })
             {
@@ -120,11 +132,9 @@ namespace Gravity
                 _gas.SetBuffer(k, "_GasState", GasState); _gas.SetBuffer(k, "_GasAcc", GasAcc);
                 _gas.SetBuffer(k, "_CellCount", _cellCount); _gas.SetBuffer(k, "_BlockSums", _blockSums);
                 _gas.SetBuffer(k, "_Local", _local); _gas.SetBuffer(k, "_Key", _key); _gas.SetBuffer(k, "_Sorted", _sorted);
-                _gas.SetBuffer(k, "_DtMin", _dtMin); _gas.SetBuffer(k, "_GasExtra", GasExtra);
+                _gas.SetBuffer(k, "_GasExtra", GasExtra); _gas.SetBuffer(k, "_Bin", _bin); _gas.SetBuffer(k, "_DtGas", _dtGas); _gas.SetBuffer(k, "_BoomCount", _boomCount);
             }
-            SetConstants(0f);
-            _cs.Dispatch(_kAcc, Count / Tile, 1, 1);   // aceleração inicial para o primeiro meio passo
-            if (NGas > 0) { GasForces(); ReadCourantNow(); }
+            InitBlocks();   // forças iniciais, faixas de passo e o primeiro meio chute
         }
 
         void SetConstants(float dt)
@@ -211,6 +221,41 @@ namespace Gravity
         }
 
         public bool BlackHoleFeedback = true;
+
+        /// <summary>
+        /// Gravidade por árvore (grupos distantes como um corpo só): ligada a partir de ~40 mil corpos, onde já é
+        /// mais rápida que a soma direta. Pode ser trocada a qualquer momento (os testes comparam as duas).
+        /// </summary>
+        public bool UseTree
+        {
+            get => _useTree;
+            set
+            {
+                _useTree = value;
+                if (value && _tree == null) _tree = new TreeGravity(Count);
+            }
+        }
+        bool _useTree;
+        TreeGravity _tree;
+        public float TreeTheta { get => _tree != null ? _tree.Theta : 0.6f; set { if (_tree != null) _tree.Theta = value; } }
+
+        /// <summary>Recalcula só a gravidade (testes).</summary>
+        public void RecomputeGravity() { SetConstants(0f); SetBlock(0); Gravity(); }
+
+        void Gravity()
+        {
+            // subpassos no meio do passo grande têm poucos ativos: até ~500 mil corpos a soma direta só dos ativos sai
+            // mais barata que reajustar e percorrer a árvore; no fim do passo grande (todos ativos) a árvore ganha
+            bool allActive = _treeSub == 0 || _treeSub >= (1 << K);
+            if (_useTree && _tree != null && (allActive || Count >= 524288)) _tree.Compute(Pos, Vel, Acc, Softening, _bin, _treeSub, K, allActive);
+            else
+            {
+                _cs.Dispatch(_kActClear, 1, 1, 1);
+                _cs.Dispatch(_kActBuild, Count / Tile, 1, 1);
+                _cs.Dispatch(_kActArgs, 1, 1, 1);
+                _cs.DispatchIndirect(_kAccAct, _args);
+            }
+        }
         public bool BlackHolePhysics = true;   // acreção, atrito e fusões (desligado: o buraco negro só tem gravidade)
 
         /// <summary>Resumo dos buracos negros (lido da GPU com atraso): quantos restam, maior massa (Msol), maior fração de Eddington.</summary>
@@ -241,50 +286,119 @@ namespace Gravity
             });
         }
 
-        /// <summary>Avança n passos de dt Myr (enfileirados na GPU; não espera terminar).</summary>
-        public void Step(float dt, int n = 1)
+        // ---------- passos individuais (faixas) ----------
+
+        /// <summary>Faixas de passo: o passo grande (DtMax) se divide em até 2^K partes (0,5 Ma / 64 ≈ 0,008 Ma).</summary>
+        public const int K = 5;
+        public float DtMax = 0.5f;
+        /// <summary>Faixa mais funda em uso (passo mais curto = DtMax / 2^KAllowed); cresce no máximo uma por passo grande.</summary>
+        public int KAllowed { get; private set; }
+        int _sub;           // unidades percorridas no passo grande atual
+        int _lastBinMax;    // maior faixa lida da GPU (com atraso)
+        bool _binPending;
+
+        /// <summary>Quanto tempo o próximo AdvanceActive avança (Myr).</summary>
+        public float NextAdvanceMyr => DtMax / (1 << KAllowed);
+
+        void SetBlock(int sub)
         {
-            if (n <= 0) return;
-            SetConstants(dt);
-            int groups = Count / Tile;
-            for (int i = 0; i < n; i++)
+            foreach (var cs in new[] { _cs, _gas })
             {
-                _cs.Dispatch(_kKD, groups, 1, 1);
-                _cs.Dispatch(_kAcc, groups, 1, 1);
-                float t = (float)(TimeMyr + (double)dt * i);
-                _cs.SetFloat("_Time", t);
-                if (NGas > 0) { _gas.SetFloat("_Time", t); GasForces(); }
-                if (NBH > 0 && BlackHolePhysics) BlackHoleStep(dt, t);
-                _cs.SetInt("_Seed", (int)((Steps + i) & 0x7fffffff));
-                _cs.Dispatch(_kK, groups, 1, 1);
+                cs.SetInt("_Sub", sub);
+                cs.SetInt("_K", K);
             }
-            TimeMyr += dt * n;
-            Steps += n;
-            RequestCourant();
+            _cs.SetInt("_KAllowed", KAllowed);
+            _cs.SetFloat("_DtMax", DtMax);
+            _cs.SetFloat("_EtaGrav", 0.25f);
+            _cs.SetFloat("_Eps", Softening);
+            _treeSub = sub;
+        }
+        int _treeSub;
+
+        /// <summary>Começo: todos calculam forças, escolhem a faixa e dão o primeiro meio chute.</summary>
+        void InitBlocks()
+        {
+            KAllowed = K;
+            _sub = 0;
+            SetConstants(0f);
+            SetBlock(0);
+            Gravity();
+            if (NGas > 0) GasForces();
+            _binMax.SetData(new uint[1]);
+            _cs.Dispatch(_kKOpen, Count / Tile, 1, 1);
+            var m = new uint[1]; _binMax.GetData(m);
+            _lastBinMax = (int)m[0];
+            KAllowed = Math.Min(K, _lastBinMax);
         }
 
-        void RequestCourant()
+        /// <summary>
+        /// Avança até o próximo subpasso em que alguém termina o passo (NextAdvanceMyr): todos andam, só quem termina
+        /// calcula forças e recebe os chutes. Devolve o tempo avançado (Myr). Enfileirado na GPU, não espera.
+        /// </summary>
+        public float AdvanceActive()
         {
-            if (NGas == 0 || _readPending || !SystemInfo.supportsAsyncGPUReadback) return;
-            _readPending = true;
-            AsyncGPUReadback.Request(_dtMin, r =>
+            int units = 1 << K;
+            int stride = 1 << (K - KAllowed);
+            float dt = DtMax * stride / units;
+            SetConstants(dt);
+            _cs.Dispatch(_kDrift, Count / Tile, 1, 1);
+            _sub += stride;
+            TimeMyr += dt;
+            float t = (float)TimeMyr;
+            SetBlock(_sub);
+            _cs.SetFloat("_Time", t);
+            _cs.SetInt("_Seed", (int)(Steps & 0x7fffffff));
+            Gravity();
+            if (NGas > 0) { _gas.SetFloat("_Time", t - dt); GasForces(); }
+            if (NBH > 0 && BlackHolePhysics) BlackHoleStep(dt, t);
+            _cs.Dispatch(_kKClose, Count / Tile, 1, 1);
+            bool boundary = _sub >= units;
+            if (boundary)
             {
-                _readPending = false;
-                if (r.hasError || _dtMin == null) return;
-                var d = r.GetData<float>();
-                if (d.Length > 0 && d[0] > 0 && d[0] < 1e29f) CourantDt = d[0];
+                // fim do passo grande: todo mundo escolhe faixa de novo; a faixa mais funda pode crescer uma
+                KAllowed = Math.Min(K, _lastBinMax + 1);
+                _cs.SetInt("_KAllowed", KAllowed);
+                _binMax.SetData(new uint[1]);
+            }
+            _cs.Dispatch(_kKOpen, Count / Tile, 1, 1);
+            if (boundary)
+            {
+                _sub = 0;
+                RequestBinMax();
+            }
+            Steps++;
+            return dt;
+        }
+
+        void RequestBinMax()
+        {
+            if (_binPending) return;
+            if (!SystemInfo.supportsAsyncGPUReadback) { var m = new uint[1]; _binMax.GetData(m); _lastBinMax = (int)m[0]; return; }
+            _binPending = true;
+            AsyncGPUReadback.Request(_binMax, r =>
+            {
+                _binPending = false;
+                if (r.hasError || _binMax == null) return;
+                _lastBinMax = (int)r.GetData<uint>()[0];
             });
         }
 
-        /// <summary>Lê o passo de Courant agora (espera a GPU; só para testes).</summary>
-        public float ReadCourantNow()
+        /// <summary>Lê a faixa mais funda agora (espera a GPU; testes).</summary>
+        public void SyncBins()
         {
-            if (NGas == 0) return float.PositiveInfinity;
-            var a = new float[1]; _dtMin.GetData(a);
-            if (a[0] > 0 && a[0] < 1e29f) CourantDt = a[0];
-            return CourantDt;
+            var m = new uint[1]; _binMax.GetData(m); _lastBinMax = (int)m[0];
         }
 
+        /// <summary>Avança pelo menos dt × n Myr (compatibilidade: testes e o jogo usam AdvanceActive).</summary>
+        public void Step(float dt, int n = 1)
+        {
+            double target = TimeMyr + (double)dt * n - 1e-6;
+            while (TimeMyr < target) AdvanceActive();
+        }
+
+        /// <summary>Passo mais curto em uso (Myr), para o painel.</summary>
+        public float CourantDt => NextAdvanceMyr;
+        public float ReadCourantNow() { SyncBins(); return NextAdvanceMyr; }
         /// <summary>Energia cinética, potencial e térmica (lê da GPU; lento, só para testes).</summary>
         public void Energy(out double kinetic, out double potential, out double thermal)
         {
@@ -317,7 +431,8 @@ namespace Gravity
 
         public void Dispose()
         {
-            foreach (var b in new[] { Pos, Vel, Acc, GasState, GasAcc, GasExtra, BHState, _cellCount, _blockSums, _local, _key, _sorted, _dtMin }) b?.Release();
+            _tree?.Dispose(); _tree = null;
+            foreach (var b in new[] { Pos, Vel, Acc, GasState, GasAcc, GasExtra, BHState, _bin, _dtGas, _binMax, _activeList, _activeCount, _args, _boomCount, _cellCount, _blockSums, _local, _key, _sorted, _dtMin }) b?.Release();
             Pos = Vel = Acc = GasState = GasAcc = GasExtra = BHState = null;
             _cellCount = _blockSums = _local = _key = _sorted = _dtMin = null;
         }

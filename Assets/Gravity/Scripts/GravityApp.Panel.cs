@@ -15,7 +15,7 @@ namespace Gravity
         GameObject _rayGo;
         Transform _cursor;   // ponto onde o raio toca o painel (VR)
 
-        const float PanelW = 100f, PanelH = 164f;
+        const float PanelW = 100f, PanelH = 176f;
 
         void BuildPanel()
         {
@@ -192,11 +192,20 @@ namespace Gravity
 
         float DrawSimulationTab(UiPanel p, float x, float w, float y, float hw, float tw)
         {
+            p.Text(new Rect(x, y, w, 5), Loc.T("Escala (diâmetro da esfera)", "Scale (sphere diameter)"), 3f, UiPanel.TextDim);
+            y += 5.5f;
+            if (p.Button(new Rect(x, y, hw, 9), Loc.T("1 milhão de anos-luz", "1 million light-years"), !LargeMode, 2.4f) && LargeMode) LoadScenario(Scenario.Collision);
+            if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("50 milhões de anos-luz", "50 million light-years"), LargeMode, 2.4f) && !LargeMode) { _precision = 0; LoadScenario(Scenario.Cluster); }
+            y += 11f;
             p.Text(new Rect(x, y, w, 5), Loc.T("Cenário", "Scenario"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            if (p.Button(new Rect(x, y, tw, 9), Loc.T("Galáxia", "Galaxy"), _scenario == Scenario.Isolated, 2.7f)) LoadScenario(Scenario.Isolated);
-            if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("Colisão", "Collision"), _scenario == Scenario.Collision, 2.7f)) LoadScenario(Scenario.Collision);
-            if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Gás primordial", "Primordial gas"), _scenario == Scenario.Primordial, 2.4f)) LoadScenario(Scenario.Primordial);
+            if (!LargeMode)
+            {
+                if (p.Button(new Rect(x, y, tw, 9), Loc.T("Galáxia", "Galaxy"), _scenario == Scenario.Isolated, 2.7f)) LoadScenario(Scenario.Isolated);
+                if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("Colisão", "Collision"), _scenario == Scenario.Collision, 2.7f)) LoadScenario(Scenario.Collision);
+                if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Gás primordial", "Primordial gas"), _scenario == Scenario.Primordial, 2.4f)) LoadScenario(Scenario.Primordial);
+            }
+            else if (p.Button(new Rect(x, y, w, 9), Loc.T("Grupo de 12 galáxias", "Group of 12 galaxies"), _scenario == Scenario.Cluster, 2.7f)) LoadScenario(Scenario.Cluster);
             y += 11f;
             if (p.Button(new Rect(x, y, hw, 9), Loc.T("Recomeçar", "Restart"), false, 2.8f)) LoadScenario(_scenario);
             if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Centralizar", "Recenter"), false, 2.8f)) ResetView();
@@ -214,10 +223,12 @@ namespace Gravity
 
             p.Text(new Rect(x, y, w, 5), Loc.T("Precisão (corpos simulados)", "Precision (simulated bodies)"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            for (int i = 0; i < PrecisionBodies.Length; i++)
+            var prec = Precisions;
+            float pw = (w - (prec.Length - 1) * 2f) / prec.Length;
+            for (int i = 0; i < prec.Length; i++)
             {
-                string label = Loc.F(Loc.T("{0} mil", "{0}k"), PrecisionBodies[i] / 1024);
-                if (p.Button(new Rect(x + i * (tw + 2f), y, tw, 9), label, _precision == i, 3f) && _precision != i)
+                string label = prec[i] >= 1000000 ? Loc.T("1 milhão", "1 million") : Loc.F(Loc.T("{0} mil", "{0}k"), prec[i] / 1024);
+                if (p.Button(new Rect(x + i * (pw + 2f), y, pw, 9), label, _precision == i, 2.8f) && _precision != i)
                 {
                     _precision = i;
                     LoadScenario(_scenario);
@@ -229,7 +240,7 @@ namespace Gravity
             y += 5.5f;
             if (p.Button(new Rect(x, y, tw, 9), Loc.T("Mat. escura", "Dark matter"), _particles.ShowDark, 2.6f)) _particles.ShowDark = !_particles.ShowDark;
             if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("Poeira", "Dust"), _particles.ShowDust, 2.6f)) _particles.ShowDust = !_particles.ShowDust;
-            if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Limite 1 Mly", "1 Mly edge"), _showBoundary, 2.6f)) _showBoundary = !_showBoundary;
+            if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), (LargeMode ? Loc.T("Limite 50 Mly", "50 Mly edge") : Loc.T("Limite 1 Mly", "1 Mly edge")), _showBoundary, 2.6f)) _showBoundary = !_showBoundary;
             y += 12f;
 
             if (p.Button(new Rect(x, y, hw, 8), "Português", Loc.Lang == Loc.Pt, 2.8f)) Loc.Lang = Loc.Pt;

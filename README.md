@@ -51,9 +51,14 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - Atrito dinâmico aproximado (mantém o buraco no centro da galáxia) e fusão de buracos negros quando se encontram presos um ao outro.
 - No desenho: violeta calmo, brilha forte quando engole gás. O painel mostra quantos há, o maior e a acreção em % de Eddington.
 
+## Marco 5: árvore, passos individuais e escala de 50 milhões de anos-luz
+
+- Gravidade por árvore na GPU: chaves de Morton, ordenação radix, árvore binária sobre baldes de 64 corpos, percorrida por grupos de 64 corpos vizinhos (θ = 0,6: erro abaixo de 1% em 99% dos corpos). Ligada a partir de 131 mil corpos.
+- Passos de tempo individuais em faixas (0,5 milhão de anos dividido por até 32): só quem termina o passo calcula forças; a árvore é reordenada no fim de cada passo grande e só reajustada no meio.
+- Modo de 50 milhões de anos-luz: grupo de 12 galáxias (tamanhos de 0,3 a 1,5 Via Láctea) numa região de 8 milhões de anos-luz, com 256 mil, 512 mil ou 1 milhão de corpos. Velocidade de até 1 bilhão de anos por segundo no painel (o que a GPU alcança aparece no painel).
+
 ## Próximos marcos
 
-5. Modos de 1 e 50 milhões de anos-luz; gravidade por árvore (grupos distantes como uma unidade) e passos de tempo individuais (corpos rápidos atualizados mais vezes).
 6. Sandbox: espaço vazio e posicionamento de galáxias, aglomerados, buracos negros e gás.
 7. Modo voxels (opcional): grade adaptativa de blocos 4×4×4 só onde há matéria, brilho e opacidade por camada, ray marching.
 8. Modo buraco negro de perto: lente gravitacional sobre estrelas de fundo, disco de acreção, horizonte de eventos, redshift gravitacional e Doppler.

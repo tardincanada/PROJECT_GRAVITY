@@ -28,7 +28,11 @@ RWStructuredBuffer<uint> _BlockSums;
 RWStructuredBuffer<uint> _Local;        // por corpo: posição dentro da célula
 RWStructuredBuffer<uint> _Key;          // por corpo: célula (hash)
 RWStructuredBuffer<uint> _Sorted;       // índices dos corpos ordenados por célula
-RWStructuredBuffer<uint> _DtMin;
+RWStructuredBuffer<uint> _Bin;          // faixa de passo de cada corpo (ver NBody.compute)
+RWStructuredBuffer<float> _DtGas;       // passo que o gás pede (Courant)
+RWStructuredBuffer<uint> _BoomCount;    // estrelas explodindo neste subpasso (sem nenhuma, as supernovas nem procuram)
+uint _Sub, _K;
+bool EndActive(uint i) { uint b = min(_Bin[i], _K); return (_Sub % (1u << (_K - b))) == 0; }
 RWStructuredBuffer<float4> _GasExtra;   // (metalicidade solar, sem resfriamento até, nascimento, supernova: 0 por vir, 1 explodindo, 2 feita)        // menor passo permitido (bits de float positivo: comparáveis como uint)
 
 uint _NGas;
@@ -66,7 +70,7 @@ uint HashCell(int3 c)
 void HashClear(uint3 id : SV_DispatchThreadID)
 {
     if (id.x < _TableSize) _CellCount[id.x] = 0;
-    if (id.x == 0) _DtMin[0] = asuint(1e30f);
+    if (id.x == 0) _BoomCount[0] = 0;
 }
 
 [numthreads(THREADS, 1, 1)]
@@ -84,7 +88,7 @@ void HashCount(uint3 id : SV_DispatchThreadID)
     {
         float4 e = _GasExtra[i];
         if (e.w > 0.5 && e.w < 1.5) e.w = 2;                               // explodiu no passo anterior
-        else if (e.w < 0.5 && _Time - e.z >= _SNDelay) { e.w = 1; boom = true; }
+        else if (e.w < 0.5 && _Time - e.z >= _SNDelay) { e.w = 1; boom = true; InterlockedAdd(_BoomCount[0], 1); }
         _GasExtra[i] = e;
     }
     uint key = (gas || boom) ? HashCell(CellOf(_Pos[i].xyz)) : _TableSize - 1;
@@ -174,7 +178,7 @@ uint CellRange(uint key, out uint start)
 void Density(uint3 id : SV_DispatchThreadID)
 {
     uint i = id.x;
-    if (i >= _NGas || !IsGas(i)) return;
+    if (i >= _NGas || !IsGas(i) || !EndActive(i)) return;
     float3 p = _Pos[i].xyz;
     float4 s = _GasState[i];
     float h = s.z;
@@ -213,6 +217,7 @@ void Forces(uint3 id : SV_DispatchThreadID)
     uint i = id.x;
     if (i >= _NGas) return;
     if (!IsGas(i)) { _GasAcc[i] = 0; return; }
+    if (!EndActive(i)) return;
     float3 p = _Pos[i].xyz;
     float3 v = _Vel[i].xyz;
     float4 si = _GasState[i];
@@ -262,7 +267,7 @@ void Forces(uint3 id : SV_DispatchThreadID)
     }
     _GasAcc[i] = float4(a, du);
     float dt = _Courant * hi / max(vsigMax, 1e-4);
-    InterlockedMin(_DtMin[0], asuint(dt));
+    _DtGas[i] = dt;
 }
 
 // ---------- supernovas ----------
@@ -275,7 +280,7 @@ bool Exploding(uint i) { return i < _NGas && IsNewStar(i) && _GasExtra[i].w > 0.
 void FeedbackNorm(uint3 id : SV_DispatchThreadID)
 {
     uint i = id.x;
-    if (!Exploding(i)) return;
+    if (_BoomCount[0] == 0 || !Exploding(i)) return;
     float3 p = _Pos[i].xyz;
     float h = 0.5 * _SNRadius;
     int R = min(_MaxR, (int)ceil(_SNRadius / _Cell));
@@ -305,7 +310,7 @@ void FeedbackNorm(uint3 id : SV_DispatchThreadID)
 void FeedbackApply(uint3 id : SV_DispatchThreadID)
 {
     uint i = id.x;
-    if (i >= _NGas || !IsGas(i)) return;
+    if (_BoomCount[0] == 0 || i >= _NGas || !IsGas(i)) return;
     float3 p = _Pos[i].xyz;
     float h = 0.5 * _SNRadius;
     int R = min(_MaxR, (int)ceil(_SNRadius / _Cell));

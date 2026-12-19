@@ -12,15 +12,22 @@ namespace Gravity
     /// </summary>
     public partial class GravityApp : MonoBehaviour
     {
-        public enum Scenario { Isolated, Collision, Primordial }
+        public enum Scenario { Isolated, Collision, Primordial, Cluster }
 
         // ---------- Configuração ----------
 
         /// <summary>Velocidades do tempo, em milhões de anos por segundo.</summary>
-        public static readonly float[] Speeds = { 0.3f, 1f, 3f, 10f, 30f, 100f, 300f };
+        public static readonly float[] Speeds = { 0.3f, 1f, 3f, 10f, 30f, 100f, 300f, 1000f };
         public const int NormalSpeed = 3;                    // 10 milhões de anos por segundo
-        public static readonly int[] PrecisionBodies = { 32768, 65536, 131072 };
-        static readonly float[] PrecisionSoftening = { 0.6f, 0.5f, 0.4f };
+        // precisão (corpos simulados) por escala: modo de 1 milhão de anos-luz e modo de 50 milhões
+        public static readonly int[] PrecisionBodies = { 32768, 65536, 131072, 262144 };
+        static readonly float[] PrecisionSoftening = { 0.6f, 0.5f, 0.4f, 0.35f };
+        public static readonly int[] PrecisionBodiesLarge = { 262144, 524288, 1048576 };
+        static readonly float[] PrecisionSofteningLarge = { 1.0f, 0.8f, 0.7f };
+        public const float UniverseRadiusLarge = 25000f;     // modo 2: esfera de 50 milhões de anos-luz de diâmetro (kly)
+        public bool LargeMode => _scenario == Scenario.Cluster;
+        int[] Precisions => LargeMode ? PrecisionBodiesLarge : PrecisionBodies;
+        float[] Softenings => LargeMode ? PrecisionSofteningLarge : PrecisionSoftening;
         public const float Dt = 0.5f;                        // passo máximo da simulação, Myr (com gás, a condição de Courant pode pedir menos)
         public const float DtMin = 0.01f;
         public const float UniverseRadius = 500f;            // modo 1: esfera de 1 milhão de anos-luz de diâmetro (kly)
@@ -195,9 +202,12 @@ namespace Gravity
             _error = null;
             try
             {
-                _sim = BuildScenario(sc, PrecisionBodies[_precision], PrecisionSoftening[_precision]);
+                _precision = Mathf.Clamp(_precision, 0, Precisions.Length - 1);
+                _sim = BuildScenario(sc, Precisions[_precision], Softenings[_precision]);
+                _boundary.localScale = Vector3.one * (LargeMode ? UniverseRadiusLarge / UniverseRadius : 1f);
                 // grade de poeira em volta da região onde está o gás
                 _dust?.SetBox(Vector3.zero, sc == Scenario.Collision ? 400f : 160f);
+                _sim.UseTree = _sim.Count >= 131072;   // a partir daí a árvore já é mais rápida que a soma direta
                 _particles.Bind(_sim, _layers);
                 _dt = Dt;
                 // primeira estimativa de passos por quadro (~4 bilhões de interações por quadro); depois se ajusta
@@ -228,6 +238,51 @@ namespace Gravity
                 gas.HMin = 0.4f; gas.MaxR = 4; gas.HMax = 8f;   // gás de fora rarefeito: h grande, busca mais larga; h mínimo de mil anos-luz até existir formação de estrelas (marco 3)
                 GalaxyBuilder.Add(GalaxySpec.PrimordialCloud(n, 5), b);
             }
+            else if (sc == Scenario.Cluster)
+            {
+                // grupo de 12 galáxias de tamanhos diferentes, espalhadas numa região de 8 milhões de anos-luz, quase
+                // em equilíbrio (razão virial 0,5): o grupo encolhe devagar e as galáxias se encontram e se fundem
+                var rnd = new System.Random(77);
+                const int count = 12;
+                const float R = 4000f;
+                var specs = new List<GalaxySpec>();
+                float mTot = 0f;
+                var pos = new List<Vector3>();
+                for (int i = 0; i < count; i++)
+                {
+                    float f = Mathf.Exp(Mathf.Lerp(Mathf.Log(0.3f), Mathf.Log(1.5f), (float)rnd.NextDouble()));
+                    var g = GalaxySpec.Scaled(GalaxySpec.MilkyWayLike(n / count, 100 + i), f);
+                    Vector3 p;
+                    int tries = 0;
+                    do
+                    {
+                        p = new Vector3((float)rnd.NextDouble() * 2 - 1, (float)rnd.NextDouble() * 2 - 1, (float)rnd.NextDouble() * 2 - 1) * R;
+                        tries++;
+                    }
+                    while ((p.magnitude > R || pos.Exists(q => (q - p).magnitude < 700f)) && tries < 500);
+                    pos.Add(p);
+                    g.Position = p;
+                    g.SpinAxis = new Vector3((float)rnd.NextDouble() * 2 - 1, (float)rnd.NextDouble() * 2 - 1, (float)rnd.NextDouble() * 2 - 1);
+                    specs.Add(g);
+                    mTot += g.TotalMass;
+                }
+                float sigma1D = Mathf.Sqrt(0.3f * Units.G * mTot / R / 3f);
+                Vector3 cmP = Vector3.zero, cmV = Vector3.zero;
+                for (int i = 0; i < count; i++)
+                {
+                    var g = specs[i];
+                    g.Velocity = new Vector3(Gauss(rnd), Gauss(rnd), Gauss(rnd)) * sigma1D;
+                    specs[i] = g;
+                    cmP += g.Position * g.TotalMass; cmV += g.Velocity * g.TotalMass;
+                }
+                cmP /= mTot; cmV /= mTot;
+                foreach (var g0 in specs)
+                {
+                    var g = g0;
+                    g.Position -= cmP; g.Velocity -= cmV;
+                    GalaxyBuilder.Add(g, b);
+                }
+            }
             else
             {
                 var g1 = GalaxySpec.MilkyWayLike(n / 2, 21);
@@ -250,16 +305,21 @@ namespace Gravity
             return b.Build(softening, gas);
         }
 
+        static float Gauss(System.Random r)
+        {
+            double u1 = Math.Max(1e-12, r.NextDouble()), u2 = r.NextDouble();
+            return (float)(Math.Sqrt(-2 * Math.Log(u1)) * Math.Cos(2 * Math.PI * u2));
+        }
+
         /// <summary>Passo de tempo: o máximo, ou menos se o gás pedir (condição de Courant, com margem).</summary>
         public static float ChooseDt(NBodySim sim)
         {
-            if (sim == null || sim.NGas == 0) return Dt;
-            return Mathf.Clamp(sim.CourantDt * 0.8f, DtMin, Dt);
+            return sim == null ? Dt : sim.NextAdvanceMyr;   // passos individuais: o próximo subpasso em que alguém termina o passo
         }
         /// <summary>Escala e posição iniciais do universo (metros por mil anos-luz).</summary>
         void ResetView()
         {
-            float scale = _scenario == Scenario.Isolated ? 0.01f : _scenario == Scenario.Primordial ? 0.006f : 0.004f;
+            float scale = _scenario == Scenario.Isolated ? 0.01f : _scenario == Scenario.Primordial ? 0.006f : _scenario == Scenario.Cluster ? 0.00025f : 0.004f;
             _universe.localScale = Vector3.one * scale;
             _universe.rotation = Quaternion.identity;
             if (_vr)
@@ -273,7 +333,7 @@ namespace Gravity
             else
             {
                 _universe.position = Vector3.zero;
-                _camDist = _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : 1.7f;
+                _camDist = _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : _scenario == Scenario.Cluster ? 2.6f : 1.7f;
                 _yaw = 0f; _pitch = 25f;
             }
         }

@@ -48,6 +48,8 @@ namespace Gravity
                 if (All("poeira")) DustPhotos();
                 if (All("bh")) { if (!BlackHoles()) code = 1; }
                 if (only.Contains("bhdiag")) BHDiag();
+                if (All("arvore")) { if (!TreeTest()) code = 1; }
+                if (All("grupo")) ClusterTest();
             }
             catch (Exception e)
             {
@@ -285,6 +287,103 @@ namespace Gravity
             if (alive != 1) { Log("FALHA: os buracos negros não se fundiram depois da colisão"); ok = false; }
             if (mmax <= m0 * 2.01f) { Log("AVISO: o buraco negro final quase não cresceu além da soma dos dois"); }
             return ok;
+        }
+
+        /// <summary>Árvore contra soma direta: erro relativo da aceleração e tempo, para vários θ e tamanhos.</summary>
+        static bool TreeTest()
+        {
+            bool ok = true;
+            foreach (int n in new[] { 65536, 131072, 262144 })
+            {
+                using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Collision, n, 0.5f);
+                sim.RecomputeGravity();
+                var direct = new Vector4[sim.Count]; sim.Acc.GetData(direct);
+                var sw = Stopwatch.StartNew();
+                for (int r = 0; r < 5; r++) sim.RecomputeGravity();
+                Sync(sim); sim.Acc.GetData(direct);
+                double msDirect = sw.Elapsed.TotalMilliseconds / 5;
+                sim.UseTree = true;
+                foreach (float th in new[] { 0.4f, 0.6f, 0.8f })
+                {
+                    sim.TreeTheta = th;
+                    sim.RecomputeGravity(); Sync(sim);
+                    sw.Restart();
+                    for (int r = 0; r < 5; r++) sim.RecomputeGravity();
+                    var tree = new Vector4[sim.Count]; sim.Acc.GetData(tree);
+                    double ms = sw.Elapsed.TotalMilliseconds / 5;
+                    var errs = new List<double>();
+                    for (int i = 0; i < sim.Active; i++)
+                    {
+                        var d = (Vector3)direct[i]; var t = (Vector3)tree[i];
+                        if (d.sqrMagnitude <= 0) continue;
+                        errs.Add((t - d).magnitude / d.magnitude);
+                    }
+                    errs.Sort();
+                    double med = errs[errs.Count / 2], p99 = errs[(int)(errs.Count * 0.99)];
+                    Log($"árvore N={n} θ={th}: erro mediano {med * 100:0.00}%, 99% {p99 * 100:0.00}% | {ms:0.00} ms (direta {msDirect:0.00} ms)");
+                    if (th <= 0.61f && p99 > 0.05) { Log("FALHA: erro da árvore acima de 5% em 1% dos corpos"); ok = false; }
+                }
+            }
+            return ok;
+        }
+
+        /// <summary>Modo de 50 milhões de anos-luz: velocidade com 256 mil e 1 milhão de corpos, e fotos do grupo de galáxias.</summary>
+        static void ClusterTest()
+        {
+            foreach (int n in new[] { 1048576, 262144 })
+            {
+                var sw = Stopwatch.StartNew();
+                var sim = GravityApp.BuildScenario(GravityApp.Scenario.Cluster, n, n > 500000 ? 0.7f : 1.0f);
+                sim.UseTree = true;
+                Log($"grupo N={n}: montado em {sw.Elapsed.TotalSeconds:0.0} s, gás {sim.NGas}, buracos negros {sim.NBH}");
+                sim.Step(0.5f, 1); Sync(sim);
+                sw.Restart();
+                sim.Step(5f, 1); Sync(sim);
+                Log($"grupo N={n}: 5 milhões de anos em {sw.Elapsed.TotalSeconds:0.00} s ({sim.Steps} subpassos no total, passo mínimo {sim.NextAdvanceMyr:0.000} Ma)");
+                sim.Dispose();
+            }
+            var go = new GameObject("Teste grupo");
+            GravityApp app = null;
+            try
+            {
+                app = go.AddComponent<GravityApp>();
+                app.Init();
+                Loc.Lang = Loc.Pt;
+                app.Precision = 0;
+                app.LoadScenario(GravityApp.Scenario.Cluster);
+                var sw = Stopwatch.StartNew();
+                int[] ts = Environment.GetEnvironmentVariable("GRAVITY_TEST_TMAX") == "200" ? new[] { 0, 200 } : new[] { 0, 1000, 2000, 3000 };
+                foreach (int t in ts)
+                {
+                    app.TestAdvanceTo(t);
+                    Sync(app.Sim);
+                    app.TestRender(Path.Combine(_outDir, $"grupo_{t:0000}Myr.png"), 1600, 900, 0f, 30f, 2.6f, t == ts[ts.Length - 1]);
+                    Log($"grupo t={t} Myr: buracos negros vivos {app.Sim.BHAlive}, {sw.Elapsed.TotalSeconds:0} s");
+                    if (t > 0)
+                    {
+                        var s = app.Sim;
+                        s.SyncBins();
+                        void Time(string what)
+                        {
+                            Sync(s);
+                            var w = Stopwatch.StartNew();
+                            for (int q = 0; q < 100; q++) s.AdvanceActive();
+                            Sync(s);
+                            Log($"perfil {what}: {w.Elapsed.TotalMilliseconds / 100:0.00} ms por subpasso (passo mínimo {s.NextAdvanceMyr:0.000})");
+                        }
+                        Time("tudo");
+                        s.BlackHolePhysics = false; Time("sem buracos negros"); s.BlackHolePhysics = true;
+                        s.Gas.Supernovae = false; Time("sem supernovas"); s.Gas.Supernovae = true;
+                        s.UseTree = false; Time("gravidade direta"); s.UseTree = true;
+                    }
+                }
+            }
+            finally
+            {
+                app?.Sim?.Dispose();
+                foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
         }
 
         static void BHDiag()

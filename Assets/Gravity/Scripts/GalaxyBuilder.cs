@@ -84,6 +84,18 @@ namespace Gravity
             };
         }
 
+        /// <summary>Mesma galáxia com a massa multiplicada por f (tamanhos ∝ f^(1/3), mesma densidade média).</summary>
+        public static GalaxySpec Scaled(GalaxySpec g, float f)
+        {
+            float l = Mathf.Pow(f, 1f / 3f);
+            g.HaloMass *= f; g.HaloA *= l; g.HaloRt *= l;
+            g.DiskMass *= f; g.DiskRd *= l; g.DiskZ0 *= l; g.DiskRmax *= l;
+            g.BulgeMass *= f; g.BulgeA *= l; g.BulgeRt *= l;
+            g.GasMass *= f; g.GasRd *= l; g.GasZ0 *= l; g.GasRmax *= l;
+            g.BHMass *= f;
+            return g;
+        }
+
         /// <summary>
         /// Nuvem de gás primordial (75% hidrogênio, 25% hélio, traços de lítio) dentro de um halo de matéria escura, quente
         /// (temperatura de equilíbrio) e girando devagar. Ao esfriar, o gás cai para o centro e forma um disco.

@@ -1,0 +1,303 @@
+// Gravidade por árvore (Barnes-Hut) na GPU: grupos distantes de corpos puxam como um corpo só.
+// 1) caixa que contém tudo; 2) chave de Morton de cada corpo (ordem que segue o espaço em "Z");
+// 3) ordenação radix das chaves; 4) corpos ordenados em baldes de 32 (folhas); 5) árvore binária implícita
+// sobre os baldes (nó n tem filhos 2n e 2n+1; raiz = 1; folhas = P ... 2P-1), cada nó com massa, centro de massa
+// e caixa; 6) cada corpo percorre a árvore: nó longe o bastante (tamanho / distância < θ) conta como um corpo só,
+// senão abre; folha aberta soma os 32 corpos um a um.
+// Unidades: kly, Myr, 10^10 Msol. Pos = (x, y, z, massa); Acc = (ax, ay, az, potencial não usado).
+
+#pragma kernel BoundsClear
+#pragma kernel Bounds
+#pragma kernel Keys
+#pragma kernel RadixCount
+#pragma kernel ScanBlocks
+#pragma kernel ScanSums
+#pragma kernel ScanAdd
+#pragma kernel RadixScatter
+#pragma kernel Gather
+#pragma kernel Leaves
+#pragma kernel BuildLevel
+#pragma kernel TreeAccel
+
+#define THREADS 256
+#define BLOCK 1024
+#define BUCKET 64
+#define STACK 64
+
+RWStructuredBuffer<float4> _Pos;
+RWStructuredBuffer<float4> _Vel;
+RWStructuredBuffer<float4> _Acc;
+RWStructuredBuffer<uint> _Bounds;      // min xyz, max xyz (floats em ordem de uint)
+RWStructuredBuffer<uint> _KeyIn, _IdxIn, _KeyOut, _IdxOut;
+RWStructuredBuffer<uint> _Hist;        // 16 dígitos × blocos (dígito maior)
+RWStructuredBuffer<uint> _BlockSums;
+RWStructuredBuffer<float4> _SPos;      // corpos na ordem de Morton
+RWStructuredBuffer<float4> _NodeCom;   // centro de massa (xyz) e massa (w)
+RWStructuredBuffer<float4> _NodeMin;   // caixa: mínimo (xyz)
+RWStructuredBuffer<float4> _NodeMax;   // caixa: máximo (xyz), w = tamanho² (maior lado²)
+RWStructuredBuffer<uint> _Bin;          // faixa de passo (só quem termina o passo recebe a aceleração nova)
+uint _Sub, _K;
+bool EndActive(uint i) { uint b = min(_Bin[i], _K); return (_Sub % (1u << (_K - b))) == 0; }
+
+uint _N;            // corpos nos buffers (múltiplo de 256)
+uint _NumBlocks;    // _N / 256
+uint _ScanSize;     // múltiplo de BLOCK
+uint _ScanBlocksN;  // _ScanSize / BLOCK
+uint _Shift;        // bit do dígito desta passada
+uint _P;            // folhas (potência de 2)
+uint _LevelStart, _LevelCount;
+float _Eps2;
+float _G;
+float _Theta2;
+
+groupshared uint shCount[16];
+groupshared uint shDigit[THREADS];
+groupshared uint shScan[BLOCK];
+
+uint FloatToOrdered(float f) { uint u = asuint(f); return (u & 0x80000000u) ? ~u : (u | 0x80000000u); }
+float OrderedToFloat(uint u) { return asfloat((u & 0x80000000u) ? (u & 0x7fffffffu) : ~u); }
+
+[numthreads(1, 1, 1)]
+void BoundsClear(uint3 id : SV_DispatchThreadID)
+{
+    uint lo = FloatToOrdered(1e30), hi = FloatToOrdered(-1e30);
+    _Bounds[0] = lo; _Bounds[1] = lo; _Bounds[2] = lo;
+    _Bounds[3] = hi; _Bounds[4] = hi; _Bounds[5] = hi;
+}
+
+[numthreads(THREADS, 1, 1)]
+void Bounds(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    float4 p = _Pos[i];
+    if (p.w <= 0) return;
+    InterlockedMin(_Bounds[0], FloatToOrdered(p.x)); InterlockedMin(_Bounds[1], FloatToOrdered(p.y)); InterlockedMin(_Bounds[2], FloatToOrdered(p.z));
+    InterlockedMax(_Bounds[3], FloatToOrdered(p.x)); InterlockedMax(_Bounds[4], FloatToOrdered(p.y)); InterlockedMax(_Bounds[5], FloatToOrdered(p.z));
+}
+
+uint Spread10(uint v)
+{
+    v &= 0x3ff;
+    v = (v | (v << 16)) & 0x030000FF;
+    v = (v | (v << 8)) & 0x0300F00F;
+    v = (v | (v << 4)) & 0x030C30C3;
+    v = (v | (v << 2)) & 0x09249249;
+    return v;
+}
+
+[numthreads(THREADS, 1, 1)]
+void Keys(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    float4 p = _Pos[i];
+    _IdxIn[i] = i;
+    if (p.w <= 0) { _KeyIn[i] = 0xFFFFFFFFu; return; }
+    float3 lo = float3(OrderedToFloat(_Bounds[0]), OrderedToFloat(_Bounds[1]), OrderedToFloat(_Bounds[2]));
+    float3 hi = float3(OrderedToFloat(_Bounds[3]), OrderedToFloat(_Bounds[4]), OrderedToFloat(_Bounds[5]));
+    float size = max(max(hi.x - lo.x, hi.y - lo.y), max(hi.z - lo.z, 1e-6));
+    uint3 q = (uint3)clamp((p.xyz - lo) / size * 1023.0, 0, 1023);
+    _KeyIn[i] = Spread10(q.x) | (Spread10(q.y) << 1) | (Spread10(q.z) << 2);
+}
+
+// ---------- ordenação radix estável, 4 bits por passada ----------
+
+[numthreads(THREADS, 1, 1)]
+void RadixCount(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    if (gi < 16) shCount[gi] = 0;
+    GroupMemoryBarrierWithGroupSync();
+    uint i = gid.x * THREADS + gi;
+    uint d = (_KeyIn[i] >> _Shift) & 15;
+    InterlockedAdd(shCount[d], 1);
+    GroupMemoryBarrierWithGroupSync();
+    if (gi < 16) _Hist[gi * _NumBlocks + gid.x] = shCount[gi];
+}
+
+[numthreads(BLOCK, 1, 1)]
+void ScanBlocks(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint idx = gid.x * BLOCK + gi;
+    uint v = idx < 16 * _NumBlocks ? _Hist[idx] : 0;
+    shScan[gi] = v;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint off = 1; off < BLOCK; off <<= 1)
+    {
+        uint add = gi >= off ? shScan[gi - off] : 0;
+        GroupMemoryBarrierWithGroupSync();
+        shScan[gi] += add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (idx < 16 * _NumBlocks) _Hist[idx] = shScan[gi] - v;
+    if (gi == BLOCK - 1) _BlockSums[gid.x] = shScan[gi];
+}
+
+[numthreads(BLOCK, 1, 1)]
+void ScanSums(uint gi : SV_GroupIndex)
+{
+    uint v = gi < _ScanBlocksN ? _BlockSums[gi] : 0;
+    shScan[gi] = v;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint off = 1; off < BLOCK; off <<= 1)
+    {
+        uint add = gi >= off ? shScan[gi - off] : 0;
+        GroupMemoryBarrierWithGroupSync();
+        shScan[gi] += add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gi < _ScanBlocksN) _BlockSums[gi] = shScan[gi] - v;
+}
+
+[numthreads(BLOCK, 1, 1)]
+void ScanAdd(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint idx = gid.x * BLOCK + gi;
+    if (idx < 16 * _NumBlocks) _Hist[idx] += _BlockSums[gid.x];
+}
+
+[numthreads(THREADS, 1, 1)]
+void RadixScatter(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint i = gid.x * THREADS + gi;
+    uint key = _KeyIn[i];
+    uint d = (key >> _Shift) & 15;
+    shDigit[gi] = d;
+    GroupMemoryBarrierWithGroupSync();
+    uint rank = 0;
+    for (uint j = 0; j < gi; j++) rank += shDigit[j] == d ? 1 : 0;
+    uint dst = _Hist[d * _NumBlocks + gid.x] + rank;
+    _KeyOut[dst] = key;
+    _IdxOut[dst] = _IdxIn[i];
+}
+
+// ---------- árvore ----------
+
+[numthreads(THREADS, 1, 1)]
+void Gather(uint3 id : SV_DispatchThreadID)
+{
+    _SPos[id.x] = _Pos[_IdxIn[id.x]];
+}
+
+void Combine(inout float4 com, inout float3 mn, inout float3 mx, float4 c2, float3 mn2, float3 mx2)
+{
+    if (c2.w <= 0) return;
+    float m = com.w + c2.w;
+    com.xyz = (com.xyz * com.w + c2.xyz * c2.w) / m;
+    com.w = m;
+    mn = min(mn, mn2); mx = max(mx, mx2);
+}
+
+[numthreads(THREADS, 1, 1)]
+void Leaves(uint3 id : SV_DispatchThreadID)
+{
+    uint l = id.x;
+    if (l >= _P) return;
+    float4 com = 0;
+    float3 mn = 1e30, mx = -1e30;
+    uint first = l * BUCKET;
+    if (first < _N)
+    {
+        for (uint k = 0; k < BUCKET; k++)
+        {
+            float4 p = _SPos[first + k];
+            if (p.w <= 0) continue;
+            Combine(com, mn, mx, p, p.xyz, p.xyz);
+        }
+    }
+    float3 ext = mx - mn;
+    uint n = _P + l;
+    _NodeCom[n] = com;
+    _NodeMin[n] = float4(mn, 0);
+    _NodeMax[n] = float4(mx, com.w > 0 ? max(max(ext.x, ext.y), ext.z) * max(max(ext.x, ext.y), ext.z) : 0);
+}
+
+[numthreads(THREADS, 1, 1)]
+void BuildLevel(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x >= _LevelCount) return;
+    uint n = _LevelStart + id.x;
+    float4 com = 0;
+    float3 mn = 1e30, mx = -1e30;
+    float4 a = _NodeCom[2 * n], b = _NodeCom[2 * n + 1];
+    Combine(com, mn, mx, a, _NodeMin[2 * n].xyz, _NodeMax[2 * n].xyz);
+    Combine(com, mn, mx, b, _NodeMin[2 * n + 1].xyz, _NodeMax[2 * n + 1].xyz);
+    float3 ext = mx - mn;
+    _NodeCom[n] = com;
+    _NodeMin[n] = float4(mn, 0);
+    _NodeMax[n] = float4(mx, com.w > 0 ? max(max(ext.x, ext.y), ext.z) * max(max(ext.x, ext.y), ext.z) : 0);
+}
+
+// Próximo nó depois de pular a subárvore de n (árvore binária implícita): sobe enquanto n é filho da direita
+// (ímpar) e vai para o irmão da direita. 0 = acabou. Sem pilha: nada de memória local por linha de execução.
+uint Skip(uint n)
+{
+    while (n & 1) n >>= 1;
+    return n == 0 ? 0 : n + 1;
+}
+
+groupshared float3 shMin[BUCKET];
+groupshared float3 shMax[BUCKET];
+groupshared uint shActive;
+
+// Um grupo de 64 linhas = um balde de 64 corpos vizinhos (ordem de Morton). O grupo percorre a árvore junto, com o
+// critério de abertura medido contra a caixa do balde inteiro: todas as linhas tomam as mesmas decisões (sem
+// divergência) e leem os mesmos nós. Nó aceito: cada linha soma o nó como um corpo só; folha aberta: cada linha soma
+// os 64 corpos da folha.
+[numthreads(BUCKET, 1, 1)]
+void TreeAccel(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint k = gid.x * BUCKET + gi;
+    float4 me = _SPos[k];
+    bool live = me.w > 0 || _Vel[_IdxIn[k]].w >= 0;
+    float3 p = me.xyz;
+    uint orig = _IdxIn[k];
+    bool act = live && EndActive(orig);
+    if (gi == 0) shActive = 0;
+    GroupMemoryBarrierWithGroupSync();
+    if (act) InterlockedOr(shActive, 1u);
+    // caixa do balde (só corpos com massa ou vivos)
+    shMin[gi] = live ? p : 1e30;
+    shMax[gi] = live ? p : -1e30;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint s = BUCKET / 2; s > 0; s >>= 1)
+    {
+        if (gi < s) { shMin[gi] = min(shMin[gi], shMin[gi + s]); shMax[gi] = max(shMax[gi], shMax[gi + s]); }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    float3 gmin = shMin[0], gmax = shMax[0];
+    if (gmin.x > gmax.x || shActive == 0) return;   // balde vazio ou ninguém termina o passo agora
+
+    float3 a = 0;
+    uint n = 1;
+    [loop]
+    while (n != 0)
+    {
+        float4 c = _NodeCom[n];
+        if (c.w <= 0) { n = Skip(n); continue; }
+        // distância do centro de massa do nó até a caixa do balde
+        float3 q = clamp(c.xyz, gmin, gmax) - c.xyz;
+        float dGroup2 = dot(q, q);
+        float4 mx = _NodeMax[n];
+        if (dGroup2 > 0 && mx.w < _Theta2 * dGroup2)
+        {
+            float3 d = c.xyz - p;
+            float inv = rsqrt(dot(d, d) + _Eps2);
+            a += d * (c.w * inv * inv * inv);   // o nó inteiro como um corpo só
+            n = Skip(n);
+        }
+        else if (n >= _P)
+        {
+            uint first = (n - _P) * BUCKET;
+            [loop]
+            for (uint j = 0; j < BUCKET; j++)
+            {
+                float4 qq = _SPos[first + j];
+                float3 dd = qq.xyz - p;
+                float inv = rsqrt(dot(dd, dd) + _Eps2);
+                a += dd * (qq.w * inv * inv * inv);   // o próprio corpo dá zero (dd = 0)
+            }
+            n = Skip(n);
+        }
+        else n = 2 * n;
+    }
+    if (act) _Acc[orig] = float4(a * _G, 0);
+}
