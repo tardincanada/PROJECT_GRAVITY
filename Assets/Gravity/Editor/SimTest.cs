@@ -50,6 +50,7 @@ namespace Gravity
                 if (only.Contains("bhdiag")) BHDiag();
                 if (All("arvore")) { if (!TreeTest()) code = 1; }
                 if (All("grupo")) ClusterTest();
+                if (All("sandbox")) { if (!SandboxTest()) code = 1; }
             }
             catch (Exception e)
             {
@@ -384,6 +385,57 @@ namespace Gravity
                 foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
                 if (go != null) UnityEngine.Object.DestroyImmediate(go);
             }
+        }
+
+        /// <summary>Sandbox: espaço vazio, cria galáxias, gás, buraco negro e aglomerado; avança e confere que nada explodiu.</summary>
+        static bool SandboxTest()
+        {
+            var go = new GameObject("Teste sandbox");
+            GravityApp app = null;
+            bool ok = true;
+            try
+            {
+                app = go.AddComponent<GravityApp>();
+                app.Init();
+                Loc.Lang = Loc.Pt;
+                app.Precision = 1;
+                app.LoadScenario(GravityApp.Scenario.Sandbox);
+                var sim = app.Sim;
+                Log($"sandbox: capacidade {sim.Count}, gás {sim.NGas}, buracos negros {sim.NBH}, usados {sim.UsedBodies}");
+                bool a = app.SpawnTool(GravityApp.Tool.GalaxyMedium, new Vector3(-150, 0, 0), new Vector3(0.5f, 0, 0.15f), Vector3.up);
+                bool b2 = app.SpawnTool(GravityApp.Tool.GalaxySmall, new Vector3(150, 20, 0), new Vector3(-0.5f, 0, 0), new Vector3(1, 1, 0));
+                bool c = app.SpawnTool(GravityApp.Tool.GasMedium, new Vector3(0, 0, 200), Vector3.zero, Vector3.up);
+                bool d = app.SpawnTool(GravityApp.Tool.BHLarge, new Vector3(0, -150, 0), Vector3.zero, Vector3.up);
+                bool e = app.SpawnTool(GravityApp.Tool.Globular, new Vector3(-120, 30, 0), new Vector3(0.5f, 0, 0.15f), Vector3.up);
+                Log($"sandbox: criados galáxia {a}, galáxia pequena {b2}, gás {c}, buraco negro {d}, aglomerado {e}; usados {sim.UsedBodies}");
+                if (!(a && b2 && c && d && e)) { Log("FALHA: algum objeto não foi criado"); ok = false; }
+                app.TestTab(2); app.TestTool(GravityApp.Tool.GalaxyMedium);
+                app.TestRender(Path.Combine(_outDir, "sandbox_0000Myr.png"), 1600, 900, 0f, 35f, 2.0f, true);
+                app.TestAdvanceTo(300);
+                Sync(sim);
+                var p = new Vector4[sim.Count]; sim.Pos.GetData(p);
+                var vv = new Vector4[sim.Count]; sim.Vel.GetData(vv);
+                int bad = 0, far = 0, ifar = -1; double rmax = 0;
+                for (int i = 0; i < sim.Count; i++)
+                {
+                    if (p[i].w <= 0) continue;
+                    if (float.IsNaN(p[i].x) || float.IsInfinity(p[i].x)) bad++;
+                    else { double r = ((Vector3)p[i]).magnitude; if (r > 1000) far++; if (r > rmax) { rmax = r; ifar = i; } }
+                }
+                Log($"sandbox t=300 Myr: corpos inválidos {bad}, maior distância ao centro {rmax:0} kly (corpo {ifar}, tipo {(ifar >= 0 ? Mathf.FloorToInt(vv[ifar].w) : -9)}, massa {(ifar >= 0 ? p[ifar].w : 0):0.0e+0}), {far} além de 1 milhão de anos-luz, passos {sim.Steps}");
+                if (bad > 0) { Log("FALHA: posições inválidas"); ok = false; }
+                app.TestRender(Path.Combine(_outDir, "sandbox_0300Myr.png"), 1600, 900, 0f, 35f, 2.0f, true);
+                int extra = 0;
+                while (app.SpawnTool(GravityApp.Tool.GalaxyLarge, new Vector3(0, 300 + 200 * extra, 0), Vector3.zero, Vector3.up) && extra < 20) extra++;
+                Log($"sandbox: couberam mais {extra} galáxias grandes antes do aviso de falta de espaço");
+            }
+            finally
+            {
+                app?.Sim?.Dispose();
+                foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
+            return ok;
         }
 
         static void BHDiag()

@@ -304,6 +304,36 @@ namespace Gravity
             }
         }
 
+        /// <summary>
+        /// Nuvem de gás primordial (75% H, 25% He, lítio em traços; metalicidade zero) em forma de esfera uniforme,
+        /// com temperatura dada, girando devagar em torno de spinAxis e andando com velocidade vel.
+        /// </summary>
+        public static void AddGasCloud(Bodies b, int n, float mass, float radius, float temperature, Vector3 pos, Vector3 vel, Vector3 spinAxis, int seed)
+        {
+            var rnd = new System.Random(seed);
+            float m = mass / n;
+            float rho = mass / (4f / 3f * Mathf.PI * radius * radius * radius);
+            float h = 1.2f * Mathf.Pow(m / rho, 1f / 3f);
+            float u = temperature / NBodySim.UToK;
+            var axis = spinAxis.sqrMagnitude > 1e-8f ? spinAxis.normalized : Vector3.up;
+            var rot = Quaternion.FromToRotation(Vector3.up, axis);
+            // rotação lenta: 20% da velocidade circular na borda (∝ distância ao eixo)
+            float vEdge = 0.2f * Mathf.Sqrt(Units.G * mass / radius);
+            for (int k = 0; k < n; k++)
+            {
+                Vector3 p;
+                do p = new Vector3((float)rnd.NextDouble() * 2 - 1, (float)rnd.NextDouble() * 2 - 1, (float)rnd.NextDouble() * 2 - 1);
+                while (p.sqrMagnitude > 1f);
+                p *= radius;
+                var v = new Vector3(p.z, 0f, -p.x) * (vEdge / radius);   // gira em torno de +y
+                b.GasPos.Add(new Vector4(0, 0, 0, m) + (Vector4)(rot * p + pos));
+                var vw = rot * v + vel;
+                b.GasVel.Add(new Vector4(vw.x, vw.y, vw.z, BodyType.Gas + 0.999f * (float)rnd.NextDouble()));
+                b.GasState.Add(new Vector4(u, rho, h, h));
+                b.GasZ.Add(0f);
+            }
+        }
+
         // ---------- perfis ----------
 
         static double MHern(double r, double M, double a, double rt)

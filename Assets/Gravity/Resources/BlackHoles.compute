@@ -194,7 +194,8 @@ void BHFeedback(uint3 id : SV_DispatchThreadID)
         return;
     }
     float4 s = _GasState[i];
-    s.x += du;
+    // teto de 100 milhões de K: com poucas partículas perto do buraco, a energia toda numa só a lançaria longe demais
+    s.x = max(s.x, min(s.x + du, 23.0));
     _GasState[i] = s;
     float4 e = _GasExtra[i];
     e.y = max(e.y, _Time + _CoolOff);

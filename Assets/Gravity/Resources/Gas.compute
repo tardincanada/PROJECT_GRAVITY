@@ -340,7 +340,7 @@ void FeedbackApply(uint3 id : SV_DispatchThreadID)
     if (du > 0)
     {
         float4 s = _GasState[i];
-        s.x += du;
+        s.x = max(s.x, min(s.x + du, 23.0));   // teto de ~100 milhões de K
         _GasState[i] = s;
         float4 e = _GasExtra[i];
         e.x += dZ;

@@ -57,9 +57,15 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - Passos de tempo individuais em faixas (0,5 milhão de anos dividido por até 32): só quem termina o passo calcula forças; a árvore é reordenada no fim de cada passo grande e só reajustada no meio.
 - Modo de 50 milhões de anos-luz: grupo de 12 galáxias (tamanhos de 0,3 a 1,5 Via Láctea) numa região de 8 milhões de anos-luz, com 256 mil, 512 mil ou 1 milhão de corpos. Velocidade de até 1 bilhão de anos por segundo no painel (o que a GPU alcança aparece no painel).
 
+## Marco 6: sandbox
+
+- Cenário "Espaço vazio" nas duas escalas: a simulação reserva lugar para os corpos (40% para gás, 32 buracos negros) e começa vazia.
+- Aba Criar no painel: galáxia pronta (pequena, média, grande), gás primordial (1, 10 ou 100 bilhões de massas solares, metalicidade zero), buraco negro (1 milhão, 100 milhões ou 1 bilhão), aglomerado globular.
+- VR: o gatilho direito marca o lugar na ponta do controle; arrastando, a seta mostra onde o objeto estará em 100 milhões de anos (o painel mostra a velocidade em km/s); soltar cria. A inclinação do controle define o eixo de rotação. Monitor: o mesmo com o mouse.
+- Aquecimento por supernova e por buraco negro limitado a ~100 milhões de K por partícula.
+
 ## Próximos marcos
 
-6. Sandbox: espaço vazio e posicionamento de galáxias, aglomerados, buracos negros e gás.
 7. Modo voxels (opcional): grade adaptativa de blocos 4×4×4 só onde há matéria, brilho e opacidade por camada, ray marching.
 8. Modo buraco negro de perto: lente gravitacional sobre estrelas de fundo, disco de acreção, horizonte de eventos, redshift gravitacional e Doppler.
 9. Faixas do espectro, do infravermelho aos raios X.

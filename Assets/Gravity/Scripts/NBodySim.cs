@@ -222,6 +222,72 @@ namespace Gravity
 
         public bool BlackHoleFeedback = true;
 
+        // ---------- sandbox: espaço reservado, corpos criados durante a simulação ----------
+
+        /// <summary>Corpos já usados em cada região reservada (gás no começo, buracos negros no fim, o resto no meio).</summary>
+        public int GasUsed { get; private set; }
+        public int OtherUsed { get; private set; }
+        public int BHUsed { get; private set; }
+        public bool IsSandbox { get; private set; }
+        public int FreeGas => NGas - GasUsed;
+        public int FreeOther => BHStart - NGas - OtherUsed;
+        public int FreeBH => NBH - BHUsed;
+        public int UsedBodies => IsSandbox ? GasUsed + OtherUsed + BHUsed : Active;
+
+        /// <summary>Simulação vazia com lugar para capacity corpos: gasCap de gás no começo e bhCap buracos negros no fim.</summary>
+        public static NBodySim CreateEmpty(int capacity, int gasCap, int bhCap, float softening, GasParams gas)
+        {
+            var p = new List<Vector4>(capacity); var v = new List<Vector4>(capacity);
+            for (int i = 0; i < capacity; i++) { p.Add(new Vector4(1e6f, 1e6f, 1e6f, 0f)); v.Add(new Vector4(0, 0, 0, BodyType.Padding)); }
+            var s = new List<Vector4>(gasCap);
+            for (int i = 0; i < gasCap; i++) s.Add(new Vector4(1e4f / UToK, 1e-12f, gas.HMin, gas.HMin));
+            var sim = new NBodySim(p, v, softening, gasCap, s, gas, null, bhCap);
+            sim.IsSandbox = true;
+            return sim;
+        }
+
+        /// <summary>
+        /// Coloca corpos novos nos lugares livres (sandbox). Devolve false se não couber. Os corpos novos começam na faixa de
+        /// passo 0 e recebem a primeira aceleração no fim do passo grande atual (até 0,5 milhão de anos andando em linha reta).
+        /// </summary>
+        public bool Spawn(Bodies b)
+        {
+            if (!IsSandbox || b.GasPos.Count > FreeGas || b.Pos.Count > FreeOther || b.BHPos.Count > FreeBH) return false;
+            void Write(List<Vector4> pos, List<Vector4> vel, int start)
+            {
+                int n = pos.Count;
+                if (n == 0) return;
+                Pos.SetData(pos, 0, start, n);
+                Vel.SetData(vel, 0, start, n);
+                Acc.SetData(new Vector4[n], 0, start, n);
+                _bin.SetData(new uint[n], 0, start, n);
+            }
+            int g = b.GasPos.Count;
+            if (g > 0)
+            {
+                Write(b.GasPos, b.GasVel, GasUsed);
+                var st = new Vector4[g]; var ex = new Vector4[g]; var dts = new float[g];
+                for (int i = 0; i < g; i++)
+                {
+                    var s = b.GasState[i];
+                    float h = Mathf.Clamp(s.z, Gas.HMin, Gas.HMax);
+                    st[i] = new Vector4(s.x, s.y, h, h);
+                    ex[i] = new Vector4(i < b.GasZ.Count ? b.GasZ[i] : 0f, 0, 0, 0);
+                    dts[i] = 1e6f;
+                }
+                GasState.SetData(st, 0, GasUsed, g);
+                GasExtra.SetData(ex, 0, GasUsed, g);
+                GasAcc.SetData(new Vector4[g], 0, GasUsed, g);
+                _dtGas.SetData(dts, 0, GasUsed, g);
+                GasUsed += g;
+            }
+            Write(b.Pos, b.Vel, NGas + OtherUsed);
+            OtherUsed += b.Pos.Count;
+            Write(b.BHPos, b.BHVel, BHStart + BHUsed);
+            BHUsed += b.BHPos.Count;
+            return true;
+        }
+
         /// <summary>
         /// Gravidade por árvore (grupos distantes como um corpo só): ligada a partir de ~40 mil corpos, onde já é
         /// mais rápida que a soma direta. Pode ser trocada a qualquer momento (os testes comparam as duas).

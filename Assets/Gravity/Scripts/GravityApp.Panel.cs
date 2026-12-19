@@ -15,7 +15,7 @@ namespace Gravity
         GameObject _rayGo;
         Transform _cursor;   // ponto onde o raio toca o painel (VR)
 
-        const float PanelW = 100f, PanelH = 176f;
+        const float PanelW = 100f, PanelH = 188f;
 
         void BuildPanel()
         {
@@ -103,6 +103,7 @@ namespace Gravity
             _panel.Pointer = pp;
             _panel.PressedThisFrame = pressed && onPanel;
             _panel.Held = held && onPanel && _pressOnPanel;
+            if (SandboxDesktop(mp, held, pressed && !onPanel, onPanel)) return false;
             return held && !_pressOnPanel;
         }
 
@@ -127,7 +128,7 @@ namespace Gravity
 
         // ---------- Conteúdo ----------
 
-        enum Tab { Simulation, Layers }
+        enum Tab { Simulation, Layers, Create }
         Tab _tab = Tab.Simulation;
 
         void DrawPanel()
@@ -162,14 +163,16 @@ namespace Gravity
             y += 12f;
 
             // ---- abas ----
-            if (p.Button(new Rect(x, y, hw, 8), Loc.T("Simulação", "Simulation"), _tab == Tab.Simulation, 3f)) _tab = Tab.Simulation;
-            if (p.Button(new Rect(x + hw + 2f, y, hw, 8), Loc.T("Camadas", "Layers"), _tab == Tab.Layers, 3f)) _tab = Tab.Layers;
+            if (p.Button(new Rect(x, y, tw, 8), Loc.T("Simulação", "Simulation"), _tab == Tab.Simulation, 2.8f)) _tab = Tab.Simulation;
+            if (p.Button(new Rect(x + tw + 2f, y, tw, 8), Loc.T("Camadas", "Layers"), _tab == Tab.Layers, 2.8f)) _tab = Tab.Layers;
+            if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 8), Loc.T("Criar", "Create"), _tab == Tab.Create, 2.8f)) _tab = Tab.Create;
             y += 9f;
             p.Box(new Rect(x, y, w, 0.4f), UiPanel.ButtonOn, 0f);
             y += 3f;
 
             if (_tab == Tab.Simulation) y = DrawSimulationTab(p, x, w, y, hw, tw);
-            else y = DrawLayersTab(p, x, w, y, hw, tw);
+            else if (_tab == Tab.Layers) y = DrawLayersTab(p, x, w, y, hw, tw);
+            else y = DrawCreateTab(p, x, w, y, hw, tw);
 
             // ---- situação ----
             y = PanelH - 14f;
@@ -178,7 +181,7 @@ namespace Gravity
             else if (_sim == null) status = "";
             else
             {
-                status = Loc.F(Loc.T("{0} corpos · {1:0.##} passos por quadro", "{0} bodies · {1:0.##} steps per frame"), Loc.Count(_sim.Active), _stepBudget);
+                status = Loc.F(Loc.T("{0} corpos · {1:0.##} passos por quadro", "{0} bodies · {1:0.##} steps per frame"), Loc.Count(_sim.UsedBodies), _stepBudget);
                 if (_sim.NGas > 0) status += Loc.F(Loc.T(" · passo {0:0.###} Ma", " · step {0:0.###} Myr"), _dt);
             }
             p.Text(new Rect(x, y, w, 5), status, 2.5f, _error != null ? new Color(1f, 0.5f, 0.4f) : UiPanel.TextDim);
@@ -201,11 +204,18 @@ namespace Gravity
             y += 5.5f;
             if (!LargeMode)
             {
-                if (p.Button(new Rect(x, y, tw, 9), Loc.T("Galáxia", "Galaxy"), _scenario == Scenario.Isolated, 2.7f)) LoadScenario(Scenario.Isolated);
-                if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("Colisão", "Collision"), _scenario == Scenario.Collision, 2.7f)) LoadScenario(Scenario.Collision);
-                if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Gás primordial", "Primordial gas"), _scenario == Scenario.Primordial, 2.4f)) LoadScenario(Scenario.Primordial);
+                if (p.Button(new Rect(x, y, hw, 9), Loc.T("Galáxia", "Galaxy"), _scenario == Scenario.Isolated, 2.7f)) LoadScenario(Scenario.Isolated);
+                if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Colisão", "Collision"), _scenario == Scenario.Collision, 2.7f)) LoadScenario(Scenario.Collision);
+                y += 11f;
+                if (p.Button(new Rect(x, y, hw, 9), Loc.T("Gás primordial", "Primordial gas"), _scenario == Scenario.Primordial, 2.6f)) LoadScenario(Scenario.Primordial);
+                if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Espaço vazio", "Empty space"), _scenario == Scenario.Sandbox, 2.6f)) { LoadScenario(Scenario.Sandbox); _tab = Tab.Create; }
             }
-            else if (p.Button(new Rect(x, y, w, 9), Loc.T("Grupo de 12 galáxias", "Group of 12 galaxies"), _scenario == Scenario.Cluster, 2.7f)) LoadScenario(Scenario.Cluster);
+            else
+            {
+                if (p.Button(new Rect(x, y, hw, 9), Loc.T("Grupo de 12 galáxias", "Group of 12 galaxies"), _scenario == Scenario.Cluster, 2.5f)) LoadScenario(Scenario.Cluster);
+                if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Espaço vazio", "Empty space"), _scenario == Scenario.SandboxLarge, 2.6f)) { LoadScenario(Scenario.SandboxLarge); _tab = Tab.Create; }
+                y += 11f;
+            }
             y += 11f;
             if (p.Button(new Rect(x, y, hw, 9), Loc.T("Recomeçar", "Restart"), false, 2.8f)) LoadScenario(_scenario);
             if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Centralizar", "Recenter"), false, 2.8f)) ResetView();

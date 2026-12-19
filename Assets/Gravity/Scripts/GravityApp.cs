@@ -12,7 +12,7 @@ namespace Gravity
     /// </summary>
     public partial class GravityApp : MonoBehaviour
     {
-        public enum Scenario { Isolated, Collision, Primordial, Cluster }
+        public enum Scenario { Isolated, Collision, Primordial, Cluster, Sandbox, SandboxLarge }
 
         // ---------- Configuração ----------
 
@@ -25,7 +25,7 @@ namespace Gravity
         public static readonly int[] PrecisionBodiesLarge = { 262144, 524288, 1048576 };
         static readonly float[] PrecisionSofteningLarge = { 1.0f, 0.8f, 0.7f };
         public const float UniverseRadiusLarge = 25000f;     // modo 2: esfera de 50 milhões de anos-luz de diâmetro (kly)
-        public bool LargeMode => _scenario == Scenario.Cluster;
+        public bool LargeMode => _scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge;
         int[] Precisions => LargeMode ? PrecisionBodiesLarge : PrecisionBodies;
         float[] Softenings => LargeMode ? PrecisionSofteningLarge : PrecisionSoftening;
         public const float Dt = 0.5f;                        // passo máximo da simulação, Myr (com gás, a condição de Courant pode pedir menos)
@@ -85,6 +85,7 @@ namespace Gravity
             BuildUniverse();
             BuildHandMarkers();
             BuildPanel();
+            BuildSandboxVisuals();
             if (NBodySim.Supported) { _layers = new LayerField(); _dust = new DustField(); _particles.Dust = _dust; }
             if (!NBodySim.Supported) _error = Loc.T("Esta placa de vídeo não roda compute shaders.", "This graphics card cannot run compute shaders.");
             else LoadScenario(_scenario);
@@ -227,6 +228,14 @@ namespace Gravity
         {
             var b = new Bodies();
             var gas = GasParams.Default(1.5f);
+            if (sc == Scenario.Sandbox || sc == Scenario.SandboxLarge)
+            {
+                // espaço vazio: lugar reservado para n corpos (40% para gás, 32 buracos negros); o jogador cria os objetos
+                gas = GasParams.Default(2f);
+                gas.HMin = 0.4f; gas.MaxR = 4; gas.HMax = 4f;
+                int gasCap = Mathf.Max(256, n * 2 / 5 / 256 * 256);
+                return NBodySim.CreateEmpty(n, gasCap, 32, softening, gas);
+            }
             if (sc == Scenario.Isolated)
             {
                 GalaxyBuilder.Add(GalaxySpec.MilkyWayLike(n, 11), b);
@@ -319,7 +328,7 @@ namespace Gravity
         /// <summary>Escala e posição iniciais do universo (metros por mil anos-luz).</summary>
         void ResetView()
         {
-            float scale = _scenario == Scenario.Isolated ? 0.01f : _scenario == Scenario.Primordial ? 0.006f : _scenario == Scenario.Cluster ? 0.00025f : 0.004f;
+            float scale = _scenario == Scenario.Isolated ? 0.01f : _scenario == Scenario.Primordial ? 0.006f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 0.00025f : 0.004f;
             _universe.localScale = Vector3.one * scale;
             _universe.rotation = Quaternion.identity;
             if (_vr)
@@ -333,7 +342,7 @@ namespace Gravity
             else
             {
                 _universe.position = Vector3.zero;
-                _camDist = _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : _scenario == Scenario.Cluster ? 2.6f : 1.7f;
+                _camDist = _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 2.6f : 1.7f;
                 _yaw = 0f; _pitch = 25f;
             }
         }
@@ -457,6 +466,7 @@ namespace Gravity
             if (R.Valid) _rightMarker.localPosition = R.Position;
 
             VRPointer(R);
+            SandboxVR(R);
             HandleGrab(L, R);
         }
 
