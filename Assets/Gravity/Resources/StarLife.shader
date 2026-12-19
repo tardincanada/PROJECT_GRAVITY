@@ -29,7 +29,7 @@ Shader "Gravity/StarLife"
             float _Time0, _Orbit, _StarMass, _TCollapse, _TDisk, _TDeath, _TMS, _Supernova, _GiantR, _SnowLine, _Exposure;
 
             struct appdata { float4 vertex : POSITION; uint vid : SV_VertexID; UNITY_VERTEX_INPUT_INSTANCE_ID };
-            struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; half4 col : COLOR; float shape : TEXCOORD1; UNITY_VERTEX_OUTPUT_STEREO };
+            struct v2f { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; half4 col : COLOR; float shape : TEXCOORD1; float4 light : TEXCOORD2; UNITY_VERTEX_OUTPUT_STEREO };
 
             float Hash(float3 p) { p = frac(p * 0.3183099 + 0.1); p *= 17.0; return frac(p.x * p.y * p.z * (p.x + p.y + p.z)); }
             float Noise(float3 x)
@@ -204,14 +204,18 @@ Shader "Gravity/StarLife"
                     float s = _SinceDeath;
                     float flash = (_Supernova > 0.5 && s > 0 && s < 3) ? 40.0 * exp(-s / 0.15) : 0;
                     o.shape = 1;
-                    return Sprite(o, P.xyz, max(P.w, 0.002) * (1 + flash * 2), 0.012 * (1 + flash * 0.5), corner, col * (1 + flash), true);
+                    return Sprite(o, P.xyz, max(P.w, 0.002) * (1 + flash * 2), 0.03 * (1 + flash * 0.5), corner, col * (1 + flash), true);
                 }
                 // planetas
                 float type = Q.x;
                 float3 col = type > 2.5 ? float3(0.95, 0.75, 0.45) : (type > 1.5 ? float3(0.5, 0.85, 1.0) : (type > 0.5 ? float3(0.6, 0.6, 0.65) : float3(0.45, 0.4, 0.35)));
-                if (Q.z > 0.5) col = lerp(col, float3(0.3, 1.0, 0.5), 0.5);   // na zona habitável
+                if (Q.z > 0.5) col = lerp(col, float3(0.35, 0.75, 1.0), 0.45);   // na zona habitável: azul de oceano
                 o.shape = 4;
-                return Sprite(o, P.xyz, P.w * 4.26e-5 * 300.0, 0.006, corner, col * 1.6, true);
+                // direção da estrela no espaço da vista (x à direita, y para cima, z para o olho): ilumina a esfera
+                float3 sw = mul(unity_ObjectToWorld, float4(0, 0, 0, 1)).xyz - mul(unity_ObjectToWorld, float4(P.xyz, 1)).xyz;
+                o.light = float4(normalize(mul((float3x3)UNITY_MATRIX_V, sw)), type);
+                o = Sprite(o, P.xyz, P.w * 4.26e-5 * 300.0, 0.009 + 0.002 * min(P.w, 6.0), corner, col * 1.4, true);
+                return o;
             }
 
             half4 frag (v2f i) : SV_Target
@@ -220,6 +224,25 @@ Shader "Gravity/StarLife"
                 float r2 = dot(i.uv, i.uv);
                 if (i.shape > 1.5 && i.shape < 2.5) { float a = exp(-i.uv.x * i.uv.x * 6.0); return half4(i.col.rgb * a, 1); }   // feixe
                 if (r2 > 1) discard;
+                if (i.shape > 3.5)
+                {
+                    // planeta: esfera iluminada pela estrela; lado da noite escuro; gigantes gasosos com faixas
+                    float3 n = float3(i.uv, sqrt(saturate(1 - r2)));
+                    float lit = saturate(dot(n, i.light.xyz));
+                    float3 c = i.col.rgb;
+                    if (i.light.w > 2.5) c *= 0.8 + 0.25 * sin(i.uv.y * 14.0 + sin(i.uv.x * 3.0));
+                    float rim = pow(1 - n.z, 3) * 0.25;   // borda fina (atmosfera)
+                    float edge = smoothstep(1.0, 0.9, sqrt(r2));
+                    return half4((c * (0.06 + 1.1 * lit) + i.col.rgb * rim * lit) * edge, 1);
+                }
+                if (i.shape > 0.5 && i.shape < 1.5)
+                {
+                    // estrela: núcleo, halo e quatro raios de luz (difração), para não confundir com um planeta
+                    float rr = sqrt(r2);
+                    float core = exp(-r2 * 40.0) * 2.0 + exp(-r2 * 6.0) * 0.6;
+                    float rays = (exp(-abs(i.uv.x) * 60.0) + exp(-abs(i.uv.y) * 60.0)) * saturate(1 - rr) * 0.6;
+                    return half4(i.col.rgb * (core + rays), 1);
+                }
                 float a;
                 if (i.shape > 2.5 && i.shape < 3.5) a = exp(-pow((sqrt(r2) - 0.55) * 8.0, 2.0));   // anel do buraco negro
                 else if (i.shape > 3.5) a = saturate(1.2 - r2 * 1.4) + exp(-r2 * 6.0) * 0.5;      // planeta: disco nítido

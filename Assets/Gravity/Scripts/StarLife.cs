@@ -256,6 +256,110 @@ namespace Gravity
             mr.sharedMaterial = _mat;
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             _planets = new ComputeBuffer(128, 16);
+            // órbitas (linhas finas) e rótulos de texto
+            var og = new GameObject("Órbitas");
+            og.transform.SetParent(transform, false);
+            _orbitMesh = new Mesh { name = "Órbitas" };
+            _orbitMesh.MarkDynamic();
+            og.AddComponent<MeshFilter>().sharedMesh = _orbitMesh;
+            og.AddComponent<MeshRenderer>().sharedMaterial = new Material(Shader.Find("Gravity/Unlit"));
+            try { _font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"); } catch { }
+        }
+
+        Mesh _orbitMesh;
+        Font _font;
+        readonly List<TextMesh> _labels = new List<TextMesh>();
+        readonly List<Vector3> _ov = new List<Vector3>();
+        readonly List<Color> _oc = new List<Color>();
+        readonly List<int> _oi = new List<int>();
+
+        TextMesh Label(int i)
+        {
+            while (_labels.Count <= i)
+            {
+                var go = new GameObject("Rótulo");
+                go.transform.SetParent(transform, false);
+                var tm = go.AddComponent<TextMesh>();
+                tm.font = _font; tm.fontSize = 48; tm.anchor = TextAnchor.LowerLeft; tm.characterSize = 0.1f;
+                if (_font != null) go.GetComponent<MeshRenderer>().sharedMaterial = _font.material;
+                _labels.Add(tm);
+            }
+            return _labels[i];
+        }
+
+        /// <summary>Rótulo que acompanha o objeto, virado para o olho, do mesmo tamanho aparente a qualquer distância.</summary>
+        readonly List<Vector3> _placed = new List<Vector3>();
+
+        bool PlaceLabel(int i, Vector3 localPos, string text, Color color, Camera cam)
+        {
+            // sem amontoar: pula o rótulo se outro já está quase na mesma direção do olho
+            var dir = (transform.TransformPoint(localPos) - cam.transform.position).normalized;
+            foreach (var q in _placed) if (Vector3.Dot(q, dir) > 0.99992f) return false;
+            _placed.Add(dir);
+            var tm = Label(i);
+            tm.gameObject.SetActive(true);
+            if (tm.text != text) tm.text = text;
+            tm.color = color;
+            var wp = transform.TransformPoint(localPos);
+            float d = Vector3.Distance(wp, cam.transform.position);
+            tm.transform.position = wp + cam.transform.right * d * 0.012f + cam.transform.up * d * 0.006f;
+            tm.transform.rotation = cam.transform.rotation;
+            float s = d * 0.011f / Mathf.Max(transform.lossyScale.x, 1e-12f);
+            tm.transform.localScale = Vector3.one * s;
+            return true;
+        }
+
+        public static string Letter(int i) => i < 25 ? ((char)('b' + i)).ToString() : (i + 1).ToString();
+
+        string KindName(StarModel.Planet p)
+        {
+            float me = p.Mass / StarModel.EarthMass;
+            if (p.Mass >= 50 * StarModel.EarthMass) return Loc.T("gigante gasoso", "gas giant");
+            if (p.Icy && me >= 10) return Loc.T("gigante de gelo", "ice giant");
+            return me >= 2 ? Loc.T("super-Terra", "super-Earth") : Loc.T("rochoso", "rocky");
+        }
+
+        void UpdateOrbitsAndLabels(StarModel m, float T, float mNow, List<(StarModel.Planet, Vector3)> shown)
+        {
+            var cam = Camera.main;
+            // órbitas: refeitas de vez em quando (mudam quando planetas se juntam ou a estrela perde massa)
+            {
+                var v = _ov; var c = _oc; var idx = _oi;
+                v.Clear(); c.Clear(); idx.Clear();
+                foreach (var (p, _) in shown)
+                {
+                    if (p.Ejected) continue;
+                    int start = v.Count;
+                    const int seg = 96;
+                    var col = IsHabitable(m, p.A) ? new Color(0.3f, 0.8f, 0.45f) : new Color(0.42f, 0.45f, 0.55f);
+                    for (int s = 0; s < seg; s++)
+                    {
+                        v.Add(Kepler(p, s * 6.2832f / seg, true));
+                        c.Add(col);
+                        idx.Add(start + s); idx.Add(start + (s + 1) % seg);
+                    }
+                }
+                _orbitMesh.Clear();
+                _orbitMesh.SetVertices(v); _orbitMesh.SetColors(c); _orbitMesh.SetIndices(idx, MeshTopology.Lines, 0);
+                _orbitMesh.bounds = new Bounds(Vector3.zero, Vector3.one * 1e7f);
+            }
+            if (cam == null) return;
+            int li = 0;
+            _placed.Clear();
+            string starName = m.Phase(T);
+            if (T < m.TCollapse * 0.6f) starName = Loc.T("Protoestrela", "Protostar");
+            else if (T < m.TDeath) starName = T >= m.TMainSeq ? (m.Supernova ? Loc.T("Supergigante", "Supergiant") : Loc.T("Gigante vermelha", "Red giant")) : Loc.T("Estrela", "Star");
+            else starName = m.Supernova ? (m.LeavesBlackHole ? Loc.T("Buraco negro", "Black hole") : Loc.T("Pulsar", "Pulsar")) : Loc.T("Anã branca", "White dwarf");
+            if (PlaceLabel(li, Vector3.zero, starName, new Color(1f, 0.9f, 0.6f), cam)) li++;
+            int n = 0;
+            foreach (var (p, pos) in shown)
+            {
+                if (li >= 40) break;
+                string t = Letter(n++) + " · " + KindName(p);
+                if (IsHabitable(m, p.A) && !p.Ejected) t += Loc.T(" · zona habitável", " · habitable zone");
+                if (PlaceLabel(li, pos, t, IsHabitable(m, p.A) ? new Color(0.5f, 1f, 0.6f) : new Color(0.8f, 0.82f, 0.88f), cam)) li++;
+            }
+            for (; li < _labels.Count; li++) _labels[li].gameObject.SetActive(false);
         }
 
         /// <summary>Cria a nuvem: parcelas com posição inicial, tempo de pouso e raio de pouso; poeira; ejetos.</summary>
@@ -325,9 +429,10 @@ namespace Gravity
             float mNow = Mathf.Max(m.MassAt(T), 0.05f);
             _planetData[k++] = new Vector4(0, 0, 0, rStar);
             _planetData[k++] = new Vector4(tStar, LuminosityAt(m, Time), 0, 0);
+            var shown = new List<(StarModel.Planet, Vector3)>();
             foreach (var p in m.Planets)
             {
-                if (k >= _planetData.Length - 2) break;
+                if (k >= _planetData.Length - 6) break;
                 Vector3 pos;
                 if (p.Ejected)
                 {
@@ -341,6 +446,7 @@ namespace Gravity
                     float ang = p.Phase + 6.2832f * OrbitClock / Mathf.Max(period, 0.05f);
                     pos = Kepler(p, ang);
                 }
+                if (p.Mass > 0.05f * StarModel.EarthMass) shown.Add((p, pos));
                 float earthR = Mathf.Pow(p.Mass / StarModel.EarthMass, p.Mass > 50 * StarModel.EarthMass ? 0.05f : 0.27f);
                 if (p.Mass > 50 * StarModel.EarthMass) earthR = 11f * Mathf.Pow(p.Mass / StarModel.JupiterMass, 0.05f);
                 float type = p.Mass >= 50 * StarModel.EarthMass ? 3 : (p.Icy && p.Mass >= 10 * StarModel.EarthMass ? 2 : (p.Mass < 1e-2f * StarModel.EarthMass ? 0 : 1));
@@ -348,6 +454,7 @@ namespace Gravity
                 _planetData[k++] = new Vector4(type, p.Icy ? 1 : 0, IsHabitable(m, p.A) ? 1 : 0, 0);
             }
             int planetsN = k / 2;
+            UpdateOrbitsAndLabels(m, T, mNow, shown);
             for (; k < _planetData.Length; k++) _planetData[k] = Vector4.zero;
             _planets.SetData(_planetData);
             _mat.SetInt("_PlanetCount", planetsN);
@@ -400,9 +507,10 @@ namespace Gravity
             return a > 0.95f * l && a < 1.67f * l;
         }
 
-        static Vector3 Kepler(StarModel.Planet p, float meanAnomaly)
+        static Vector3 Kepler(StarModel.Planet p, float meanAnomaly, bool eccentricAnomaly = false)
         {
             float E = meanAnomaly;
+            if (!eccentricAnomaly)
             for (int i = 0; i < 6; i++) E = meanAnomaly + p.E * Mathf.Sin(E);
             float x = p.A * (Mathf.Cos(E) - p.E), y = p.A * Mathf.Sqrt(1 - p.E * p.E) * Mathf.Sin(E);
             var v = new Vector3(x, 0, y);

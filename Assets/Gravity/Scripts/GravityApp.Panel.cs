@@ -439,7 +439,7 @@ namespace Gravity
             p.Text(new Rect(x, y, w, 4.5f), Loc.F(Loc.T("Vida na sequência principal: {0}", "Main-sequence life: {0}"), FormatYears(m.TMainSeq)), 2.3f, UiPanel.TextDim);
             y += 5.5f;
             // planetas
-            int shown = 0, alive = 0;
+            int shown = 0, alive = 0, letter = 0;
             foreach (var pl in m.Planets) if ((pl.Alive || pl.Ejected) && pl.Mass > 0.05f * StarModel.EarthMass) alive++;
             p.Text(new Rect(x, y, w, 4.5f), alive == 0
                 ? (m.Metallicity <= 0.01f ? Loc.T("Sem metais não há poeira: nenhum planeta", "No metals, no dust: no planets") : Loc.T("Planetas ainda em formação", "Planets still forming"))
@@ -447,14 +447,16 @@ namespace Gravity
             y += 4.8f;
             foreach (var pl in m.Planets)
             {
-                if (!(pl.Alive || pl.Ejected) || pl.Mass <= 0.05f * StarModel.EarthMass || shown >= 7) continue;
+                if (!(pl.Alive || pl.Ejected) || pl.Mass <= 0.05f * StarModel.EarthMass) continue;
+                string id = StarLifeView.Letter(letter++);   // a mesma letra do rótulo ao lado do planeta
+                if (shown >= 9) continue;
                 shown++;
                 float me = pl.Mass / StarModel.EarthMass;
                 string kind = pl.Mass >= 50 * StarModel.EarthMass ? Loc.T("gigante gasoso", "gas giant") : (pl.Icy && me >= 10 ? Loc.T("gigante de gelo", "ice giant") : (me >= 2 ? Loc.T("super-Terra", "super-Earth") : Loc.T("rochoso", "rocky")));
                 string massTxt = me >= 50 ? Loc.F(Loc.T("{0:0.##} Júpiter", "{0:0.##} Jupiter"), pl.Mass / StarModel.JupiterMass) : Loc.F(Loc.T("{0:0.##} Terras", "{0:0.##} Earths"), me);
                 string extra = pl.Ejected ? Loc.T(" · escapando", " · escaping") : (StarLifeView.IsHabitable(m, pl.A) ? Loc.T(" · zona habitável", " · habitable zone") : "");
-                p.Text(new Rect(x, y, w, 4.2f), Loc.F("{0:0.##} UA · {1} · {2}{3}", pl.A, kind, massTxt, extra), 2.2f, StarLifeView.IsHabitable(m, pl.A) ? new Color(0.5f, 1f, 0.6f) : UiPanel.TextDim);
-                y += 4.3f;
+                p.Text(new Rect(x, y, w, 4.2f), Loc.F("{4} · {0:0.##} UA · {1} · {2}{3}", pl.A, kind, massTxt, extra, id), 2.2f, StarLifeView.IsHabitable(m, pl.A) ? new Color(0.5f, 1f, 0.6f) : UiPanel.TextDim);
+                y += 3.6f;
             }
             return y + 2f;
         }
