@@ -70,6 +70,7 @@ namespace Gravity
 
         bool _vr, _centered, _initDone;
         float _xrStartTime = -1f;
+        float _xrLostTime = -1f;
 
         // segurar o universo
         int _grabHands;                   // 0 nenhum, 1 esquerda, 2 direita, 3 as duas
@@ -409,7 +410,15 @@ namespace Gravity
         {
             if (_universe == null) { enabled = false; return; }
             bool wasVr = _vr;
-            _vr = AppInput.XRActive;
+            // sair do VR só depois de 2 s sem VR: um instante sem display rodava um quadro no modo monitor, que gira a câmera
+            // para a vista orbital (a imagem saía do lugar no Quest)
+            if (AppInput.XRActive) { _vr = true; _xrLostTime = -1f; }
+            else if (_vr)
+            {
+                if (_xrLostTime < 0f) _xrLostTime = Time.unscaledTime;
+                if (Time.unscaledTime - _xrLostTime > 2f) _vr = false;
+            }
+            else _vr = false;
             if (_vr && !wasVr)
             {
                 _cam.ResetProjectionMatrix(); _cam.ResetAspect(); _cam.ResetWorldToCameraMatrix();

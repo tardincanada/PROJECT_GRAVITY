@@ -70,11 +70,14 @@ namespace Gravity
             pos = Vector3.zero; rot = Quaternion.identity;
             if (!dev.isValid) dev = InputDevices.GetDeviceAtXRNode(XRNode.Head);
             if (!dev.isValid) return false;
-            bool ok = dev.TryGetFeatureValue(CommonUsages.centerEyePosition, out pos)
-                      || dev.TryGetFeatureValue(CommonUsages.devicePosition, out pos);
-            if (!dev.TryGetFeatureValue(CommonUsages.centerEyeRotation, out rot))
-                dev.TryGetFeatureValue(CommonUsages.deviceRotation, out rot);
-            return ok;
+            bool okPos = dev.TryGetFeatureValue(CommonUsages.centerEyePosition, out pos)
+                         || dev.TryGetFeatureValue(CommonUsages.devicePosition, out pos);
+            bool okRot = dev.TryGetFeatureValue(CommonUsages.centerEyeRotation, out rot)
+                         || dev.TryGetFeatureValue(CommonUsages.deviceRotation, out rot);
+            // só vale com posição E rotação válidas: antes, se a rotação faltasse num quadro, a câmera ia para a rotação
+            // zero (olhando para a frente do mundo) e a vista "pulava"
+            float q2 = rot.x * rot.x + rot.y * rot.y + rot.z * rot.z + rot.w * rot.w;
+            return okPos && okRot && q2 > 0.5f && q2 < 1.5f && !float.IsNaN(pos.x);
         }
 
         // ---------- Desktop ----------
@@ -166,6 +169,9 @@ namespace Gravity
             get
             {
                 if (XRSettings.isDeviceActive) return true;
+                // OpenXR carregado (Quest no Link): continua em modo VR mesmo se o display piscar por um instante
+                var gs = UnityEngine.XR.Management.XRGeneralSettings.Instance;
+                if (gs != null && gs.Manager != null && gs.Manager.activeLoader != null) return true;
                 SubsystemManager.GetSubsystems(_displays);
                 foreach (var d in _displays) if (d.running) return true;
                 return false;
