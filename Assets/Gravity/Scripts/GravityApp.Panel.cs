@@ -146,13 +146,15 @@ namespace Gravity
             // ---- tempo (sempre visível) ----
             p.Text(new Rect(x, y, w, 5), Loc.T("Tempo decorrido", "Elapsed time"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            string timeText = (_sim != null && Cosmic)
+            string timeText = StarMode ? FormatYears((float)_starView.Time)
+                : (_sim != null && Cosmic)
                 ? Loc.F(Loc.T("z = {0:0.0} · universo com {1}", "z = {0:0.0} · universe {1} old"), 1f / Cosmology.ScaleFactor(Cosmology.TStart + _sim.TimeMyr) - 1f, Loc.Time(Cosmology.TStart + _sim.TimeMyr))
                 : _sim != null ? Loc.Time(_sim.TimeMyr)
                 : _scenario == Scenario.BlackHole ? Loc.F(Loc.T("{0:N0} M de tempo (GM/c³)", "{0:N0} M of time (GM/c³)"), _bhView.TimeM) : "-";
             p.Text(new Rect(x, y, w, 7), timeText, Cosmic ? 3.3f : 4.6f, UiPanel.TextCol);
             y += 8.5f;
             string speed = _paused ? Loc.T("Pausado", "Paused")
+                : StarMode ? Loc.F(Loc.T("Ritmo automático ×{0:0.##} ({1} por segundo)", "Auto pace ×{0:0.##} ({1} per second)"), Speeds[_speedIndex] / Speeds[NormalSpeed], FormatYears(_starView.Model.Timescale(_starView.Time) * 0.25f * Speeds[_speedIndex] / Speeds[NormalSpeed]))
                 : _scenario == Scenario.BlackHole ? Loc.F(Loc.T("Ritmo do disco: ×{0:0.##}", "Disk pace: ×{0:0.##}"), Speeds[_speedIndex] / Speeds[NormalSpeed])
                 : Loc.Speed(Speeds[_speedIndex]);
             p.Text(new Rect(x, y, w, 5), speed, 3f, UiPanel.TextCol);
@@ -204,11 +206,14 @@ namespace Gravity
             p.Text(new Rect(x, y, w, 5), Loc.T("Modo", "Mode"), 3f, UiPanel.TextDim);
             y += 5.5f;
             bool bhMode = _scenario == Scenario.BlackHole;
-            if (p.Button(new Rect(x, y, tw, 9), Loc.T("1 milhão a.l.", "1 million ly"), !LargeMode && !bhMode, 2.3f) && (LargeMode || bhMode)) LoadScenario(Scenario.Collision);
-            if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("50 milhões a.l.", "50 million ly"), LargeMode, 2.3f) && !LargeMode) { _precision = 0; LoadScenario(Scenario.Cluster); }
-            if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Buraco negro", "Black hole"), bhMode, 2.3f) && !bhMode) LoadScenario(Scenario.BlackHole);
+            float mw = (w - 3 * 1.5f) / 4f;
+            if (p.Button(new Rect(x, y, mw, 9), Loc.T("1 milhão a.l.", "1 million ly"), !LargeMode && !bhMode && !StarMode, 2.0f) && (LargeMode || bhMode || StarMode)) LoadScenario(Scenario.Collision);
+            if (p.Button(new Rect(x + (mw + 1.5f), y, mw, 9), Loc.T("50 milhões a.l.", "50 million ly"), LargeMode, 2.0f) && !LargeMode) { _precision = 0; LoadScenario(Scenario.Cluster); }
+            if (p.Button(new Rect(x + 2 * (mw + 1.5f), y, mw, 9), Loc.T("Buraco negro", "Black hole"), bhMode, 2.0f) && !bhMode) LoadScenario(Scenario.BlackHole);
+            if (p.Button(new Rect(x + 3 * (mw + 1.5f), y, mw, 9), Loc.T("Estrela", "Star"), StarMode, 2.0f) && !StarMode) LoadScenario(Scenario.StarLife);
             y += 11f;
             if (bhMode) return DrawBlackHoleControls(p, x, w, y, hw, tw);
+            if (StarMode) return DrawStarControls(p, x, w, y, hw, tw);
             p.Text(new Rect(x, y, w, 5), Loc.T("Cenário", "Scenario"), 3f, UiPanel.TextDim);
             y += 5.5f;
             if (!LargeMode)
@@ -390,6 +395,77 @@ namespace Gravity
             };
             p.Text(new Rect(x, y, w, 4.5f), what[Mathf.Clamp(_particles.Band, 0, 4)] + (_particles.Band != 2 ? Loc.T(" (cores falsas)", " (false colors)") : ""), 2.3f, UiPanel.Accent);
             return y + 6f;
+        }
+
+        float DrawStarControls(UiPanel p, float x, float w, float y, float hw, float tw)
+        {
+            var m = _starView.Model;
+            float t = (float)_starView.Time;
+            p.Text(new Rect(x, y, w, 5), Loc.T("Nascimento e morte de uma estrela", "Birth and death of a star"), 3f, UiPanel.TextDim);
+            y += 5.5f;
+            // parâmetros: muda e recomeça
+            float lw = w * 0.5f, bw = (w - lw - 2 * 2f) / 2f;
+            void Row(string label, string value, ref int idx, int count)
+            {
+                p.Text(new Rect(x, y, lw, 8), label + ": " + value, 2.5f, UiPanel.TextCol);
+                if (p.Button(new Rect(x + lw + 2f, y, bw, 8), "-", false, 4f) && idx > 0) { idx--; LoadScenario(Scenario.StarLife); }
+                if (p.Button(new Rect(x + lw + bw + 4f, y, bw, 8), "+", false, 4f) && idx < count - 1) { idx++; LoadScenario(Scenario.StarLife); }
+                y += 9.5f;
+            }
+            Row(Loc.T("Massa da estrela", "Star mass"), Loc.F("{0:0.#} Msol", StarMasses[StarMassIdx]), ref StarMassIdx, StarMasses.Length);
+            Row(Loc.T("Metalicidade", "Metallicity"), Loc.F(Loc.T("{0:0.#} × Sol", "{0:0.#} × Sun"), StarMetals[StarMetalIdx]), ref StarMetalIdx, StarMetals.Length);
+            string[] rot = { Loc.T("muito baixa", "very low"), Loc.T("baixa", "low"), Loc.T("média", "medium"), Loc.T("alta", "high"), Loc.T("muito alta", "very high") };
+            Row(Loc.T("Rotação da nuvem", "Cloud rotation"), rot[StarRotIdx], ref StarRotIdx, StarRotations.Length);
+            float sw4 = (w - 3 * 2f) / 4f;
+            p.Text(new Rect(x, y, sw4 * 1.6f, 8), Loc.F(Loc.T("Semente {0}", "Seed {0}"), Seed), 2.5f, UiPanel.TextCol);
+            if (p.Button(new Rect(x + sw4 * 1.6f + 2f, y, sw4 * 0.7f, 8), "-", false, 4f)) { Seed = Mathf.Max(0, Seed - 1); LoadScenario(Scenario.StarLife); }
+            if (p.Button(new Rect(x + sw4 * 2.3f + 4f, y, sw4 * 0.7f, 8), "+", false, 4f)) { Seed++; LoadScenario(Scenario.StarLife); }
+            if (p.Button(new Rect(x + sw4 * 3f + 6f, y, sw4, 8), Loc.T("Nova", "New"), false, 2.8f)) { Seed = UnityEngine.Random.Range(1, 100000); LoadScenario(Scenario.StarLife); }
+            y += 10f;
+            if (p.Button(new Rect(x, y, hw, 8), Loc.T("Recomeçar", "Restart"), false, 2.8f)) LoadScenario(Scenario.StarLife);
+            if (p.Button(new Rect(x + hw + 2f, y, hw, 8), Loc.T("Centralizar", "Recenter"), false, 2.8f)) ResetView();
+            y += 10.5f;
+
+            // situação
+            p.Text(new Rect(x, y, w, 5), m.Phase(t), 3.2f, UiPanel.Accent);
+            y += 5.5f;
+            float L = StarLifeView.Luminosity(m, t);
+            p.Text(new Rect(x, y, w, 4.5f), Loc.F(Loc.T("Estrela: {0:0.##} Msol · {1:N0} K · {2} sóis de brilho", "Star: {0:0.##} Msun · {1:N0} K · {2} suns bright"),
+                m.MassAt(t), m.TeffAt(t), L >= 1000 ? L.ToString("0.#e+0", Loc.Culture) : L.ToString("0.##", Loc.Culture)), 2.3f, UiPanel.TextCol);
+            y += 4.6f;
+            float rs = m.RadiusAt(t);
+            p.Text(new Rect(x, y, w, 4.5f), rs > 0.05f ? Loc.F(Loc.T("Raio: {0:0.##} UA", "Radius: {0:0.##} AU"), rs) : Loc.F(Loc.T("Raio: {0:0.##} raios do Sol", "Radius: {0:0.##} solar radii"), rs / 0.00465f), 2.3f, UiPanel.TextDim);
+            y += 4.6f;
+            p.Text(new Rect(x, y, w, 4.5f), Loc.F(Loc.T("Vida na sequência principal: {0}", "Main-sequence life: {0}"), FormatYears(m.TMainSeq)), 2.3f, UiPanel.TextDim);
+            y += 5.5f;
+            // planetas
+            int shown = 0, alive = 0;
+            foreach (var pl in m.Planets) if ((pl.Alive || pl.Ejected) && pl.Mass > 0.05f * StarModel.EarthMass) alive++;
+            p.Text(new Rect(x, y, w, 4.5f), alive == 0
+                ? (m.Metallicity <= 0.01f ? Loc.T("Sem metais não há poeira: nenhum planeta", "No metals, no dust: no planets") : Loc.T("Planetas ainda em formação", "Planets still forming"))
+                : Loc.F(Loc.T("Planetas: {0}", "Planets: {0}"), alive), 2.5f, UiPanel.TextCol);
+            y += 4.8f;
+            foreach (var pl in m.Planets)
+            {
+                if (!(pl.Alive || pl.Ejected) || pl.Mass <= 0.05f * StarModel.EarthMass || shown >= 7) continue;
+                shown++;
+                float me = pl.Mass / StarModel.EarthMass;
+                string kind = pl.Mass >= 50 * StarModel.EarthMass ? Loc.T("gigante gasoso", "gas giant") : (pl.Icy && me >= 10 ? Loc.T("gigante de gelo", "ice giant") : (me >= 2 ? Loc.T("super-Terra", "super-Earth") : Loc.T("rochoso", "rocky")));
+                string massTxt = me >= 50 ? Loc.F(Loc.T("{0:0.##} Júpiter", "{0:0.##} Jupiter"), pl.Mass / StarModel.JupiterMass) : Loc.F(Loc.T("{0:0.##} Terras", "{0:0.##} Earths"), me);
+                string extra = pl.Ejected ? Loc.T(" · escapando", " · escaping") : (StarLifeView.IsHabitable(m, pl.A) ? Loc.T(" · zona habitável", " · habitable zone") : "");
+                p.Text(new Rect(x, y, w, 4.2f), Loc.F("{0:0.##} UA · {1} · {2}{3}", pl.A, kind, massTxt, extra), 2.2f, StarLifeView.IsHabitable(m, pl.A) ? new Color(0.5f, 1f, 0.6f) : UiPanel.TextDim);
+                y += 4.3f;
+            }
+            return y + 2f;
+        }
+
+        static string FormatYears(float y)
+        {
+            if (y >= 1e9f) return Loc.F(Loc.T("{0:0.##} bilhões de anos", "{0:0.##} billion years"), y / 1e9f);
+            if (y >= 1e6f) return Loc.F(Loc.T("{0:0.##} milhões de anos", "{0:0.##} million years"), y / 1e6f);
+            if (y >= 1e3f) return Loc.F(Loc.T("{0:N0} mil anos", "{0:N0} thousand years"), y / 1e3f);
+            if (y >= 1f) return Loc.F(Loc.T("{0:0} anos", "{0:0} years"), y);
+            return Loc.F(Loc.T("{0:0} dias", "{0:0} days"), y * 365.25f);
         }
 
         static string FormatSolarMass(float m)

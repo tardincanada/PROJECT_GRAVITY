@@ -56,6 +56,7 @@ namespace Gravity
                 if (All("faixas")) BandTest();
                 if (only.Contains("voxpos")) VoxelPositionTest();
                 if (All("teia")) CosmicWebTest();
+                if (All("estrela")) StarTest();
             }
             catch (Exception e)
             {
@@ -618,6 +619,46 @@ namespace Gravity
             finally
             {
                 app?.Sim?.Dispose();
+                foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        /// <summary>Modo estrela: uma estrela como o Sol e uma de 20 massas solares, fotos em cada fase.</summary>
+        static void StarTest()
+        {
+            var go = new GameObject("Teste estrela");
+            GravityApp app = null;
+            try
+            {
+                app = go.AddComponent<GravityApp>();
+                app.Init();
+                Loc.Lang = Loc.Pt;
+                foreach (int mi in new[] { 1, 5 })
+                {
+                    app.StarMassIdx = mi; app.StarMetalIdx = 3; app.StarRotIdx = 2; app.Seed = 7;
+                    app.LoadScenario(GravityApp.Scenario.StarLife);
+                    var m = app.TestStar.Model;
+                    string tag = mi == 1 ? "sol" : "massiva";
+                    Log($"estrela {tag}: M={m.StarMass} Msol, colapso {m.TCollapse:0} anos, disco {m.DiskRadius:0} UA, linha de neve {m.SnowLine:0.0} UA, vida {m.TMainSeq:0.##e+0} anos, embriões {m.Planets.Count}");
+                    var times = new List<(string, double)>
+                    {
+                        ("1_colapso", m.TCollapse * 0.4f), ("2_disco", m.TCollapse * 1.2f), ("3_planetas", m.TCollapse + 3e6f),
+                        ("4_sistema", Mathf.Min(2e8f, m.TMainSeq * 0.5f)), ("5_gigante", m.TMainSeq * 1.07f), ("6_morte", (double)m.TDeath + 0.05), ("6b_morte", (double)m.TDeath + 0.6), ("7_depois", (double)m.TDeath + (m.Supernova ? 30.0 : 3000.0)),
+                        ("8_remanescente", (double)m.TDeath + (m.Supernova ? 400.0 : 30000.0)),
+                    };
+                    foreach (var (name, t) in times)
+                    {
+                        if (t < app.TestStar.Time) continue;
+                        app.TestStarTo(t);
+                        app.TestRender(Path.Combine(_outDir, $"estrela_{tag}_{name}.png"), 1400, 800, 20f, name.StartsWith("4") ? 55f : 25f, 2.2f, name == "4_sistema" || name == "6_morte");
+                        int alive = 0; foreach (var pl in m.Planets) if (pl.Alive && pl.Mass > 0.05f * StarModel.EarthMass) alive++;
+                        Log($"estrela {tag} {name} t={t:0.##e+0}: {m.Phase((float)t)}, planetas {alive}");
+                    }
+                }
+            }
+            finally
+            {
                 foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
                 if (go != null) UnityEngine.Object.DestroyImmediate(go);
             }

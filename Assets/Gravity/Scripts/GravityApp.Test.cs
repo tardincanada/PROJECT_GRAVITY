@@ -15,6 +15,15 @@ namespace Gravity
         public void TestTab(int tab) => _tab = (Tab)tab;
         public bool TestVoxels { get => _voxelView; set => _voxelView = value; }
         public BlackHoleView TestBH => _bhView;
+        public StarLifeView TestStar => _starView;
+
+        /// <summary>Leva o modo estrela até o tempo t (anos) e ajusta o zoom, como se o jogo tivesse rodado até lá.</summary>
+        public void TestStarTo(double t)
+        {
+            float dt = Mathf.Max(0f, (float)(t - _starView.Time));
+            float r = _starView.Step(dt, 1f);
+            _universe.localScale = Vector3.one * (1.1f / r);
+        }
         public int TestBand { get => _particles.Band; set { _particles.Band = value; _bhView.Band = value; } }
         public void TestTool(Tool t) => _tool = t;
 
@@ -52,8 +61,9 @@ namespace Gravity
             _cam.transform.localRotation = rot;
             _cam.transform.localPosition = _universe.position - rot * Vector3.forward * _camDist;
             UpdateLayer();
-            _boundary.gameObject.SetActive(_showBoundary && _scenario != Scenario.BlackHole);
+            _boundary.gameObject.SetActive(_showBoundary && _scenario != Scenario.BlackHole && _scenario != Scenario.StarLife);
             if (_scenario == Scenario.BlackHole) { _bhView.UpdateView(0f, 0f); _particles.gameObject.SetActive(false); }
+            if (_scenario == Scenario.StarLife) _particles.gameObject.SetActive(false);
             _panelVisible = panel;
             _panel.PointerValid = false;
             PlacePanel();

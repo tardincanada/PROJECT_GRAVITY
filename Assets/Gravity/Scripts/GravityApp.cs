@@ -12,7 +12,7 @@ namespace Gravity
     /// </summary>
     public partial class GravityApp : MonoBehaviour
     {
-        public enum Scenario { Isolated, Collision, Primordial, Cluster, Sandbox, SandboxLarge, BlackHole, CosmicWeb }
+        public enum Scenario { Isolated, Collision, Primordial, Cluster, Sandbox, SandboxLarge, BlackHole, CosmicWeb, StarLife }
 
         // ---------- Configuração ----------
 
@@ -48,6 +48,14 @@ namespace Gravity
         DustField _dust;
         VoxelField _voxels;
         BlackHoleView _bhView;
+        StarLifeView _starView;
+        bool StarMode => _scenario == Scenario.StarLife;
+        bool _starAutoZoom = true;
+        // parâmetros da estrela (painel)
+        public static readonly float[] StarMasses = { 0.4f, 1f, 2f, 4f, 10f, 20f, 40f, 80f };
+        public static readonly float[] StarMetals = { 0f, 0.1f, 0.3f, 1f, 2f, 3f };
+        public static readonly float[] StarRotations = { 0.005f, 0.01f, 0.02f, 0.04f, 0.08f };
+        public int StarMassIdx = 2, StarMetalIdx = 3, StarRotIdx = 2;
         bool _voxelView;
         float _dt = Dt;
         ParticleRenderer _particles;
@@ -97,6 +105,11 @@ namespace Gravity
             _bhView = bhGo.AddComponent<BlackHoleView>();
             _bhView.Init(_universe, _cam);
             bhGo.SetActive(false);
+            var stGo = new GameObject("Estrela");
+            stGo.transform.SetParent(_universe, false);
+            _starView = stGo.AddComponent<StarLifeView>();
+            _starView.Init(_universe);
+            stGo.SetActive(false);
             if (NBodySim.Supported) { _layers = new LayerField(); _dust = new DustField(); _particles.Dust = _dust; _voxels = new VoxelField(_content); }
             if (!NBodySim.Supported) _error = Loc.T("Esta placa de vídeo não roda compute shaders.", "This graphics card cannot run compute shaders.");
             else LoadScenario(_scenario);
@@ -216,6 +229,18 @@ namespace Gravity
             _sim = null;
             _error = null;
             _bhView.gameObject.SetActive(sc == Scenario.BlackHole);
+            _starView.gameObject.SetActive(sc == Scenario.StarLife);
+            if (sc == Scenario.StarLife)
+            {
+                // modo próprio: modelo semianalítico da estrela e do disco, sem a simulação de corpos
+                var model = new StarModel(StarMasses[StarMassIdx] * 2f, StarMetals[StarMetalIdx], StarRotations[StarRotIdx], Seed);
+                _starView.Build(model, 40000);
+                _boundary.localScale = Vector3.one;
+                _starAutoZoom = true;
+                _particles.gameObject.SetActive(false);
+                ResetView();
+                return;
+            }
             _spawnSeed = 1000 + Seed * 100003;
             if (sc == Scenario.BlackHole)
             {
@@ -392,7 +417,8 @@ namespace Gravity
         /// <summary>Escala e posição iniciais do universo (metros por mil anos-luz).</summary>
         void ResetView()
         {
-            float scale = _scenario == Scenario.BlackHole ? 0.15f : _scenario == Scenario.Isolated ? 0.01f : _scenario == Scenario.Primordial ? 0.006f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 0.00025f : 0.004f;
+            if (_scenario == Scenario.StarLife) _starAutoZoom = true;
+            float scale = _scenario == Scenario.StarLife ? 0.001f : _scenario == Scenario.BlackHole ? 0.15f : _scenario == Scenario.Isolated ? 0.01f : _scenario == Scenario.Primordial ? 0.006f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 0.00025f : 0.004f;
             _universe.localScale = Vector3.one * scale;
             _universe.rotation = Quaternion.identity;
             if (_vr)
@@ -406,7 +432,7 @@ namespace Gravity
             else
             {
                 _universe.position = Vector3.zero;
-                _camDist = _scenario == Scenario.CosmicWeb ? 16f : _scenario == Scenario.BlackHole ? 4.5f : _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 2.6f : 1.7f;
+                _camDist = _scenario == Scenario.StarLife ? 2.2f : _scenario == Scenario.CosmicWeb ? 16f : _scenario == Scenario.BlackHole ? 4.5f : _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 2.6f : 1.7f;
                 _yaw = 0f; _pitch = _scenario == Scenario.BlackHole ? 6f : 25f;
             }
         }
@@ -439,6 +465,15 @@ namespace Gravity
 
             AdvanceSimulation(Time.unscaledDeltaTime);
             UpdateLayer();
+            if (_scenario == Scenario.StarLife)
+            {
+                float years = _paused ? 0f : _starView.Model.Timescale(_starView.Time) * 0.25f * (Speeds[_speedIndex] / Speeds[NormalSpeed]) * Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+                float viewR = _starView.Step(years, _paused ? 0f : Time.unscaledDeltaTime);
+                // zoom automático: a vista acompanha a nuvem, o disco, os planetas e a casca da explosão (até o jogador dar zoom com os grips)
+                if (_starAutoZoom) _universe.localScale = Vector3.one * Mathf.Lerp(_universe.localScale.x, (_vr ? 0.9f : 1.1f) / viewR, 0.05f);
+                _boundary.gameObject.SetActive(false);
+                _particles.gameObject.SetActive(false);
+            }
             if (_scenario == Scenario.BlackHole)
             {
                 _bhView.UpdateView(Time.unscaledDeltaTime, _paused ? 0f : Speeds[_speedIndex] / Speeds[NormalSpeed]);
@@ -446,7 +481,7 @@ namespace Gravity
                 _particles.gameObject.SetActive(false);
             }
             if (_sim != null && Time.frameCount % 30 == 0) _sim.RequestBlackHoleInfo();
-            _boundary.gameObject.SetActive(_showBoundary && _scenario != Scenario.BlackHole);
+            _boundary.gameObject.SetActive(_showBoundary && _scenario != Scenario.BlackHole && _scenario != Scenario.StarLife);
             PlacePanel();
             DrawPanel();
             LimitFrameRate();
@@ -593,7 +628,8 @@ namespace Gravity
                 }
                 else if (hands == 3)
                 {
-                    _twoDist0 = Mathf.Max(0.02f, Vector3.Distance(lp, rp));
+                    _starAutoZoom = false;
+                _twoDist0 = Mathf.Max(0.02f, Vector3.Distance(lp, rp));
                     _twoScale0 = _universe.localScale.x;
                     _twoMid0 = (lp + rp) * 0.5f;
                     _twoPos0 = _universe.position;
@@ -608,7 +644,7 @@ namespace Gravity
             else if (hands == 3)
             {
                 float k = Mathf.Max(0.02f, Vector3.Distance(lp, rp)) / _twoDist0;
-                float s = Mathf.Clamp(_twoScale0 * k, 1e-5f, 0.2f);
+                float s = Mathf.Clamp(_twoScale0 * k, 1e-9f, 10f);
                 k = s / _twoScale0;
                 var mid = (lp + rp) * 0.5f;
                 _universe.localScale = Vector3.one * s;

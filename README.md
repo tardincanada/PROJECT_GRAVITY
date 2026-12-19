@@ -92,6 +92,13 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - Condições iniciais: campo gaussiano com P(k) ∝ k^-2,5 gerado por FFT 3D; aproximação de Zel'dovich (deslocamentos e velocidades) mais a expansão de Hubble. Só matéria escura: 64³ pontos na esfera (~137 mil corpos) ou 128³ (~1,1 milhão) na precisão máxima.
 - Vista comóvel (acompanha a expansão); cores pela densidade em relação à média do universo naquele instante (0,03 a 3 mil vezes); o painel mostra o redshift e a idade do universo.
 
+## Nascimento e morte de uma estrela
+
+- Painel → Modo → "Estrela": massa da estrela (0,4 a 80 Msol), metalicidade (0 a 3 × Sol), rotação da nuvem e semente.
+- Colapso de dentro para fora (queda livre, pouso no raio centrífugo), disco de gás e poeira, linha de neve, planetas (massa de isolamento de Kokubo & Ida, gigantes gasosos com núcleo de 10 massas terrestres antes de o gás acabar, colisões gigantes até ~16 raios de Hill mútuos), zona habitável.
+- Sequência principal (L ∝ M^3,5), gigante vermelha que engole planetas próximos, nebulosa planetária em ampulheta e anã branca; ou supergigante, supernova (clarão de ~10 bilhões de sóis, casca de ejetos em grumos esfriando de azul para vermelho e verde, planetas soltos) e estrela de nêutrons com feixes de pulsar ou buraco negro.
+- Tempo automático em escala logarítmica (anos por segundo proporcionais à idade da fase atual) e zoom automático da nuvem ao disco, aos planetas e à casca da explosão.
+
 ## Ideias para depois
 
 - Meia resolução no modo voxels e no buraco negro de perto, para aliviar o Quest.
