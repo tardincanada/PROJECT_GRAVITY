@@ -17,6 +17,9 @@ Shader "Gravity/Particles"
             #pragma target 4.5
             #pragma multi_compile_instancing
             #include "UnityCG.cginc"
+            // posição do olho tirada da matriz de vista: no VR é exatamente o olho que está desenhando (no Quest pelo Link,
+            // _WorldSpaceCameraPos podia não bater com a matriz de cada olho e o desenho saía deslocado)
+            #define EYE_POS (mul(UNITY_MATRIX_I_V, float4(0, 0, 0, 1)).xyz)
 
             StructuredBuffer<float4> _Pos;
             StructuredBuffer<float4> _Vel;
@@ -126,7 +129,7 @@ Shader "Gravity/Particles"
 
                 float3 wp = mul(unity_ObjectToWorld, float4(p.xyz, 1)).xyz;
                 float scale = length(float3(unity_ObjectToWorld._m00, unity_ObjectToWorld._m10, unity_ObjectToWorld._m20));
-                float dist = distance(wp, _WorldSpaceCameraPos);
+                float dist = distance(wp, EYE_POS);
                 float size = _StarSize * (dark ? 2.5 : (bh ? 3.0 : (globular ? 1.8 : (type > 1.5 && !gas ? 0.8 : 1.0))));
                 float bright = _Brightness;
                 float4 gs = gas ? _GasState[pid] : 0;
@@ -209,7 +212,7 @@ Shader "Gravity/Particles"
                 // poeira entre a estrela e o olho: apaga e avermelha (o azul é absorvido mais que o vermelho)
                 if (_DustOn > 0.5 && !gas && !dark && _Layer == 0 && bandTau > 0)
                 {
-                    float3 camObj = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
+                    float3 camObj = mul(unity_WorldToObject, float4(EYE_POS, 1)).xyz;
                     float tau = DustTau(p.xyz, camObj) * bandTau;
                     col *= exp(-tau * half3(0.7, 1.0, 1.4));
                 }

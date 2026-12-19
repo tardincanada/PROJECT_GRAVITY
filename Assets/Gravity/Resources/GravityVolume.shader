@@ -19,6 +19,9 @@ Shader "Gravity/Volume"
             #pragma target 4.5
             #pragma multi_compile_instancing
             #include "UnityCG.cginc"
+            // posição do olho tirada da matriz de vista: no VR é exatamente o olho que está desenhando (no Quest pelo Link,
+            // _WorldSpaceCameraPos podia não bater com a matriz de cada olho e o desenho saía deslocado)
+            #define EYE_POS (mul(UNITY_MATRIX_I_V, float4(0, 0, 0, 1)).xyz)
 
             #define GRID 64
             #define CH 8
@@ -71,7 +74,7 @@ Shader "Gravity/Volume"
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
                 // tudo em coordenadas da caixa: 0 a 1
-                float3 cam = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz + 0.5;
+                float3 cam = mul(unity_WorldToObject, float4(EYE_POS, 1)).xyz + 0.5;
                 float3 dir = normalize(i.obj + 0.5 - cam);
                 float3 inv = 1.0 / (abs(dir) > 1e-6 ? dir : 1e-6);
                 float3 t0 = (0 - cam) * inv, t1 = (1 - cam) * inv;

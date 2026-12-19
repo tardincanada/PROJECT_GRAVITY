@@ -54,6 +54,7 @@ namespace Gravity
                 if (All("voxels")) VoxelTest();
                 if (All("buraco")) BlackHoleViewTest();
                 if (All("faixas")) BandTest();
+                if (only.Contains("voxpos")) VoxelPositionTest();
             }
             catch (Exception e)
             {
@@ -547,6 +548,38 @@ namespace Gravity
             }
             finally
             {
+                foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        /// <summary>Voxels × partículas: uma galáxia fora do centro deve aparecer no mesmo lugar nos dois modos.</summary>
+        static void VoxelPositionTest()
+        {
+            var go = new GameObject("Teste posição voxels");
+            GravityApp app = null;
+            try
+            {
+                app = go.AddComponent<GravityApp>();
+                app.Init();
+                app.Precision = 1;
+                app.LoadScenario(GravityApp.Scenario.Sandbox);
+                app.SpawnTool(GravityApp.Tool.GalaxyMedium, new Vector3(180, 0, 60), Vector3.zero, Vector3.up);
+                app.SpawnTool(GravityApp.Tool.GalaxySmall, new Vector3(-150, 40, -100), Vector3.zero, new Vector3(1, 0, 0));
+                app.TestAdvanceTo(5);
+                Sync(app.Sim);
+                foreach (var (yaw, pitch) in new[] { (0f, 80f), (40f, 20f) })
+                {
+                    app.TestVoxels = false;
+                    app.TestRender(Path.Combine(_outDir, $"voxpos_particulas_{yaw:0}_{pitch:0}.png"), 1200, 700, yaw, pitch, 2.0f, false);
+                    app.TestVoxels = true;
+                    app.TestRender(Path.Combine(_outDir, $"voxpos_voxels_{yaw:0}_{pitch:0}.png"), 1200, 700, yaw, pitch, 2.0f, false);
+                }
+                Log("fotos: voxpos_*");
+            }
+            finally
+            {
+                app?.Sim?.Dispose();
                 foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
                 if (go != null) UnityEngine.Object.DestroyImmediate(go);
             }

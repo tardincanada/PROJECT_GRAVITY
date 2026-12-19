@@ -19,6 +19,9 @@ Shader "Gravity/BlackHole"
             #pragma target 4.5
             #pragma multi_compile_instancing
             #include "UnityCG.cginc"
+            // posição do olho tirada da matriz de vista: no VR é exatamente o olho que está desenhando (no Quest pelo Link,
+            // _WorldSpaceCameraPos podia não bater com a matriz de cada olho e o desenho saía deslocado)
+            #define EYE_POS (mul(UNITY_MATRIX_I_V, float4(0, 0, 0, 1)).xyz)
 
             float4x4 _WorldToHole;     // mundo → coordenadas do buraco (em M; y = eixo do disco)
             float _DiskOuter;
@@ -49,25 +52,29 @@ Shader "Gravity/BlackHole"
                 return frac(p.x * p.y * p.z * (p.x + p.y + p.z));
             }
 
-            // estrelas distantes: grade em latitude e longitude; algumas células têm uma estrela de cor e brilho aleatórios
+            // estrelas distantes: células numa grade 3D de direções; cada célula pode ter uma estrela, desenhada pela
+            // distância angular (redonda em qualquer direção); olha as 27 células vizinhas para não cortar estrelas na borda
             float3 Stars(float3 d)
             {
-                float2 uv = float2(atan2(d.z, d.x) / 6.2831853 + 0.5, acos(clamp(d.y, -1, 1)) / 3.14159265);
                 float3 col = 0;
                 [unroll]
                 for (int layer = 0; layer < 2; layer++)
                 {
-                    float2 n = layer == 0 ? float2(360, 180) : float2(900, 450);
-                    float2 g = uv * n;
-                    float2 c = floor(g);
-                    float h = Hash(float3(c, layer * 7.0));
-                    if (h > (layer == 0 ? 0.97 : 0.985))
+                    float scale = layer == 0 ? 60.0 : 140.0;
+                    float size = layer == 0 ? 0.0016 : 0.0011;   // raio angular (rad)
+                    float3 q = d * scale;
+                    float3 c0 = floor(q);
+                    for (int dz = -1; dz <= 1; dz++)
+                    for (int dy = -1; dy <= 1; dy++)
+                    for (int dx = -1; dx <= 1; dx++)
                     {
-                        float2 sp = c + 0.5 + (float2(Hash(float3(c, 1.3)), Hash(float3(c, 2.7))) - 0.5) * 0.6;
-                        float2 dd = g - sp;
-                        dd.x *= max(sin(uv.y * 3.14159265), 0.05);   // células mais estreitas perto dos polos
-                        float b = exp(-dot(dd, dd) * 18.0) * (layer == 0 ? 1.2 : 0.6) * (0.3 + Hash(float3(c, 9.2)));
-                        float t = Hash(float3(c, 5.5));
+                        float3 c = c0 + float3(dx, dy, dz);
+                        float h = Hash(c + layer * 31.7);
+                        if (h < (layer == 0 ? 0.93 : 0.96)) continue;
+                        float3 sd = normalize(c + 0.5 + (float3(Hash(c + 1.3), Hash(c + 2.7), Hash(c + 4.1)) - 0.5) * 0.8);
+                        float ang = acos(clamp(dot(sd, d), -1, 1));
+                        float b = exp(-pow(ang / size, 2.0)) * (0.3 + 1.5 * Hash(c + 9.2)) * (layer == 0 ? 1.2 : 0.6);
+                        float t = Hash(c + 5.5);
                         float3 tint = t < 0.3 ? float3(0.7, 0.8, 1.0) : (t < 0.8 ? float3(1.0, 0.97, 0.9) : float3(1.0, 0.75, 0.5));
                         col += tint * b;
                     }
@@ -94,8 +101,8 @@ Shader "Gravity/BlackHole"
             half4 frag (v2f i) : SV_Target
             {
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(i);
-                float3 cam = mul(_WorldToHole, float4(_WorldSpaceCameraPos, 1)).xyz;
-                float3 dir = normalize(mul((float3x3)_WorldToHole, i.world - _WorldSpaceCameraPos));
+                float3 cam = mul(_WorldToHole, float4(EYE_POS, 1)).xyz;
+                float3 dir = normalize(mul((float3x3)_WorldToHole, i.world - EYE_POS));
                 float r0 = length(cam);
                 if (r0 <= 2.0) return half4(0, 0, 0, 1);   // dentro do horizonte: nada sai
 
@@ -121,11 +128,18 @@ Shader "Gravity/BlackHole"
                 {
                     // passo menor perto do buraco
                     float h = clamp(0.06 / max(s.x * 4.0, 0.15), 0.004, 0.06);
+                    float uPrev = s.x, phiPrev = phi;
                     float2 k1 = Deriv(s), k2 = Deriv(s + 0.5 * h * k1), k3 = Deriv(s + 0.5 * h * k2), k4 = Deriv(s + h * k3);
                     s += h / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4);
                     phi += h;
                     if (s.x >= 0.5) { hitHorizon = true; break; }   // r ≤ 2: caiu no horizonte
-                    if (s.x <= 1e-4) break;                          // foi para longe
+                    if (s.x <= 1e-4)
+                    {
+                        // foi para longe: o ângulo de saída é onde u passa por zero (interpolado; sem isso as estrelas
+                        // saíam até 3° fora do lugar, variando de pixel para pixel, e pareciam deformadas)
+                        if (s.x < 0) phi = phiPrev + (phi - phiPrev) * uPrev / (uPrev - s.x);
+                        break;
+                    }
                     float r = 1.0 / s.x;
                     float3 p = (cos(phi) * e1 + sin(phi) * e2) * r;
                     if (_DiskOn > 0.5 && prev.y * p.y < 0)
