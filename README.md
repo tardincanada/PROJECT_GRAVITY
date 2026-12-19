@@ -27,10 +27,20 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - Teste: `Tools\run_monitored.ps1 -Method Gravity.SimTest.Run -Tag simtest` (velocidade da GPU, estabilidade da galáxia isolada por 500 milhões de anos, fotos da colisão em `TestOutput`).
 - O script registra as temperaturas a cada 10 s e fecha o Unity se a CPU passar de 90 °C ou a GPU de 83 °C (precisa do HWiNFO com Shared Memory).
 
+## Marco 2: gás e camadas
+
+- Gás por SPH na GPU (busca de vizinhos em grade com hash, densidade, pressão, viscosidade artificial), passo de tempo adaptativo (Courant).
+- Resfriamento radiativo do gás primordial (hidrogênio 75%, hélio 25%, lítio em traços; sem metais), piso de 10 mil K.
+- Formação de estrelas básica: gás denso (mais de ~0,1 átomo de H por cm³) e frio (menos de 30 mil K) vira estrela; adiantada do marco 3 porque sem ela o gás frio desaba sem parar.
+- Cenários: galáxia e colisão agora com disco de gás; nuvem de gás primordial num halo de matéria escura, que esfria e forma um disco girando.
+- Camadas (aba no painel): densidade visível, escura e total, velocidade em relação ao centro, temperatura; escala linear ou logarítmica, com legenda.
+
 ## Próximos marcos
 
-2. Gás (SPH) primordial, temperatura e camadas (densidades, velocidade relativa ao centro, escala linear/log).
-3. Formação de estrelas, supernovas, metalicidade e aglomerados globulares.
-4. Buracos negros.
-5. Modos de 1 e 50 milhões de anos-luz com gravidade por árvore/malha (milhões de corpos).
+3. Supernovas, metalicidade, aglomerados globulares; poeira e opacidade.
+4. Buracos negros na simulação (acreção, fusões, energia devolvida).
+5. Modos de 1 e 50 milhões de anos-luz; gravidade por árvore (grupos distantes como uma unidade) e passos de tempo individuais (corpos rápidos atualizados mais vezes).
 6. Sandbox: espaço vazio e posicionamento de galáxias, aglomerados, buracos negros e gás.
+7. Modo voxels (opcional): grade adaptativa de blocos 4×4×4 só onde há matéria, brilho e opacidade por camada, ray marching.
+8. Modo buraco negro de perto: lente gravitacional sobre estrelas de fundo, disco de acreção, horizonte de eventos, redshift gravitacional e Doppler.
+9. Faixas do espectro, do infravermelho aos raios X.

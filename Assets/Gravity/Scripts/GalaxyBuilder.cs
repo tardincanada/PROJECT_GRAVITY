@@ -11,6 +11,32 @@ namespace Gravity
         public const int DarkMatter = 0;
         public const int Disk = 1;
         public const int Bulge = 2;
+        public const int Gas = 3;
+        public const int YoungStar = 4;   // estrela que nasceu do gás durante a simulação
+    }
+
+    /// <summary>Listas de corpos em construção: o gás fica separado porque precisa vir primeiro nos buffers.</summary>
+    public class Bodies
+    {
+        public readonly List<Vector4> GasPos = new List<Vector4>(), GasVel = new List<Vector4>(), GasState = new List<Vector4>();
+        public readonly List<Vector4> Pos = new List<Vector4>(), Vel = new List<Vector4>();
+
+        public int Count => GasPos.Count + Pos.Count;
+
+        public NBodySim Build(float softening, GasParams gas)
+        {
+            var p = new List<Vector4>(Count); var v = new List<Vector4>(Count);
+            p.AddRange(GasPos); p.AddRange(Pos);
+            v.AddRange(GasVel); v.AddRange(Vel);
+            // h inicial dentro dos limites da grade de vizinhos
+            var s = new List<Vector4>(GasState.Count);
+            foreach (var g in GasState)
+            {
+                float h = Mathf.Clamp(g.z, gas.HMin, gas.HMax);
+                s.Add(new Vector4(g.x, g.y, h, h));
+            }
+            return new NBodySim(p, v, softening, GasPos.Count, s, gas);
+        }
     }
 
     /// <summary>Uma galáxia de disco pronta: halo de matéria escura (Hernquist), disco exponencial de estrelas e bojo.</summary>
@@ -25,7 +51,11 @@ namespace Gravity
         public float BulgeMass, BulgeA, BulgeRt;
         /// <summary>Estabilidade do disco (Toomre Q): perto de 1 forma braços espirais, acima de 2 fica liso.</summary>
         public float ToomreQ;
-        public int NHalo, NDisk, NBulge;
+        // gás: disco exponencial fino (GasSphere = false) ou esfera de Hernquist em equilíbrio hidrostático (nuvem)
+        public float GasMass, GasRd, GasZ0, GasRmax, GasTemp;
+        public bool GasSphere;
+        public float GasA, GasRt, GasSpin;   // esfera: escala, corte e rotação (fração da velocidade circular)
+        public int NHalo, NDisk, NBulge, NGas;
         public Vector3 Position, Velocity;
         /// <summary>Eixo de rotação do disco (o disco gira no sentido anti-horário visto da ponta do eixo).</summary>
         public Vector3 SpinAxis;
@@ -34,14 +64,32 @@ namespace Gravity
         /// <summary>Galáxia parecida com a Via Láctea (massas em 10^10 Msol, distâncias em kly), com n corpos no total.</summary>
         public static GalaxySpec MilkyWayLike(int n, int seed)
         {
-            int nh = n / 2, nb = n / 16, nd = n - nh - nb;
+            int nh = n / 2, nb = n / 16, ng = n / 8, nd = n - nh - nb - ng;
             return new GalaxySpec
             {
                 HaloMass = 120f, HaloA = 60f, HaloRt = 250f,
                 DiskMass = 5f, DiskRd = 10f, DiskZ0 = 1f, DiskRmax = 60f,
                 BulgeMass = 1f, BulgeA = 2f, BulgeRt = 20f,
+                GasMass = 0.8f, GasRd = 15f, GasZ0 = 0.4f, GasRmax = 70f, GasTemp = 1e4f,
                 ToomreQ = 1.3f,
-                NHalo = nh, NDisk = nd, NBulge = nb,
+                NHalo = nh, NDisk = nd, NBulge = nb, NGas = ng,
+                SpinAxis = Vector3.up,
+                Seed = seed,
+            };
+        }
+
+        /// <summary>
+        /// Nuvem de gás primordial (75% hidrogênio, 25% hélio, traços de lítio) dentro de um halo de matéria escura, quente
+        /// (temperatura de equilíbrio) e girando devagar. Ao esfriar, o gás cai para o centro e forma um disco.
+        /// </summary>
+        public static GalaxySpec PrimordialCloud(int n, int seed)
+        {
+            int nh = n / 2, ng = n - nh;
+            return new GalaxySpec
+            {
+                HaloMass = 120f, HaloA = 60f, HaloRt = 250f,
+                GasSphere = true, GasMass = 24f, GasA = 60f, GasRt = 250f, GasSpin = 0.3f,
+                NHalo = nh, NGas = ng,
                 SpinAxis = Vector3.up,
                 Seed = seed,
             };
@@ -49,7 +97,8 @@ namespace Gravity
 
         public float HaloMassInside => HaloMass * HernquistFrac(HaloRt, HaloA);
         public float BulgeMassInside => BulgeMass * HernquistFrac(BulgeRt, BulgeA);
-        public float TotalMass => HaloMassInside + DiskMass + BulgeMassInside;
+        public float GasMassInside => NGas == 0 ? 0f : GasSphere ? GasMass * HernquistFrac(GasRt, GasA) : GasMass;
+        public float TotalMass => HaloMassInside + DiskMass + BulgeMassInside + GasMassInside;
 
         static float HernquistFrac(float r, float a) { float q = r / (r + a); return q * q; }
     }
@@ -64,21 +113,24 @@ namespace Gravity
         const int Grid = 600;
 
         /// <summary>Acrescenta os corpos da galáxia às listas. pos = (x, y, z, massa); vel = (vx, vy, vz, tipo + aleatório).</summary>
-        public static void Add(GalaxySpec s, List<Vector4> pos, List<Vector4> vel)
+        public static void Add(GalaxySpec s, Bodies b)
         {
             var rnd = new System.Random(s.Seed);
-            int start = pos.Count;
+            var pos = b.Pos; var vel = b.Vel;
+            int start = pos.Count, gasStart = b.GasPos.Count;
 
             // ---- tabelas radiais: massa interna, potencial, dispersões de Jeans ----
-            double rMax = Math.Max(s.HaloRt, Math.Max(s.DiskRmax, s.BulgeRt)) * 1.01;
+            double rMax = Math.Max(Math.Max(s.HaloRt, s.GasRt), Math.Max(Math.Max(s.DiskRmax, s.GasRmax), s.BulgeRt)) * 1.01;
             double rMin = 0.01;
             var r = new double[Grid];
             var mTot = new double[Grid];
+            bool hasGas = s.NGas > 0 && s.GasMass > 0;
             for (int i = 0; i < Grid; i++)
             {
                 r[i] = rMin * Math.Pow(rMax / rMin, i / (double)(Grid - 1));
                 mTot[i] = MHern(r[i], s.HaloMass, s.HaloA, s.HaloRt) + MDisk(r[i], s.DiskMass, s.DiskRd, s.DiskRmax)
                           + MHern(r[i], s.BulgeMass, s.BulgeA, s.BulgeRt);
+                if (hasGas) mTot[i] += s.GasSphere ? MHern(r[i], s.GasMass, s.GasA, s.GasRt) : MDisk(r[i], s.GasMass, s.GasRd, s.GasRmax);
             }
             double G = Units.G;
             // potencial: Φ(r) = -G M(rMax)/rMax - ∫_r^rMax G M/r'² dr'
@@ -152,23 +204,80 @@ namespace Gravity
                 vel.Add(new Vector4((float)vx, (float)vz, (float)vzz, BodyType.Disk + 0.999f * (float)rnd.NextDouble()));
             }
 
+            // ---- gás ----
+            if (hasGas)
+            {
+                float mg = s.GasMassInside / s.NGas;
+                double u0 = s.GasTemp / NBodySim.UToK;
+                var sigGas = s.GasSphere ? JeansSigma(r, mTot, rr => RhoHern(rr, s.GasMass, s.GasA, s.GasRt)) : null;
+                for (int k = 0; k < s.NGas; k++)
+                {
+                    double x, y, z, vx, vy, vz, u, rho;
+                    if (s.GasSphere)
+                    {
+                        // esfera em equilíbrio hidrostático: P/ρ = σ² (Jeans) → u = σ²/(γ-1); gira em torno de +y
+                        double rr = SampleHernquist(rnd, s.GasA, s.GasRt);
+                        var dir = RandomDir(rnd);
+                        x = dir.x * rr; y = dir.y * rr; z = dir.z * rr;
+                        double sg = Interp(r, sigGas, rr);
+                        u = Math.Max(sg * sg / (NBodySim.Gamma - 1), 1e4 / NBodySim.UToK);
+                        double R = Math.Sqrt(x * x + z * z);
+                        double vc = Math.Sqrt(G * Interp(r, mTot, Math.Max(rr, 0.05)) / Math.Max(rr, 0.05));
+                        double vphi = s.GasSpin * vc * (R / Math.Max(rr, 1e-6));
+                        vx = R > 1e-6 ? vphi * z / R : 0; vy = 0; vz = R > 1e-6 ? -vphi * x / R : 0;
+                        rho = RhoHern(rr, s.GasMass, s.GasA, s.GasRt);
+                    }
+                    else
+                    {
+                        // disco frio: gira na velocidade circular (a pressão é pequena perto da gravidade)
+                        double R;
+                        do R = -s.GasRd * Math.Log(Math.Max(1e-12, rnd.NextDouble()) * Math.Max(1e-12, rnd.NextDouble()));
+                        while (R > s.GasRmax);
+                        double ang = rnd.NextDouble() * 2 * Math.PI;
+                        double uu = rnd.NextDouble() * 1.998 - 0.999;
+                        double zz = s.GasZ0 * 0.5 * Math.Log((1 + uu) / (1 - uu));
+                        double cx = Math.Cos(ang), sz = Math.Sin(ang);
+                        double Rc = Math.Max(R, 0.05);
+                        double vc = Math.Sqrt(G * Interp(r, mTot, Rc) / Rc);
+                        x = R * cx; y = zz; z = R * sz;
+                        vx = vc * sz; vy = 0; vz = -vc * cx;
+                        u = u0;
+                        double sigma = s.GasMass / (2 * Math.PI * s.GasRd * s.GasRd) * Math.Exp(-R / s.GasRd);
+                        double ch = Math.Cosh(zz / s.GasZ0);
+                        rho = sigma / (2 * s.GasZ0) / (ch * ch);
+                    }
+                    double h = 1.2 * Math.Pow(mg / Math.Max(rho, 1e-12), 1.0 / 3.0);
+                    b.GasPos.Add(new Vector4((float)x, (float)y, (float)z, mg));
+                    b.GasVel.Add(new Vector4((float)vx, (float)vy, (float)vz, BodyType.Gas + 0.999f * (float)rnd.NextDouble()));
+                    b.GasState.Add(new Vector4((float)u, (float)rho, (float)h, (float)h));
+                }
+            }
+
             // ---- centro de massa em repouso, depois orientação, posição e velocidade da galáxia ----
             double mSum = 0; Vector3d cm = default, cv = default;
-            for (int i = start; i < pos.Count; i++)
+            void Acc(List<Vector4> pl, List<Vector4> vl, int from)
             {
-                double m = pos[i].w; mSum += m;
-                cm += new Vector3d(pos[i]) * m; cv += new Vector3d(vel[i]) * m;
+                for (int i = from; i < pl.Count; i++)
+                {
+                    double m = pl[i].w; mSum += m;
+                    cm += new Vector3d(pl[i]) * m; cv += new Vector3d(vl[i]) * m;
+                }
             }
+            Acc(pos, vel, start); Acc(b.GasPos, b.GasVel, gasStart);
             if (mSum > 0) { cm /= mSum; cv /= mSum; }
             var axis = s.SpinAxis.sqrMagnitude > 1e-8f ? s.SpinAxis.normalized : Vector3.up;
             var rot = Quaternion.FromToRotation(Vector3.up, axis);
-            for (int i = start; i < pos.Count; i++)
+            void Place(List<Vector4> pl, List<Vector4> vl, int from)
             {
-                var p = rot * (Vector3)(new Vector3d(pos[i]) - cm).ToVector3() + s.Position;
-                var v = rot * (Vector3)(new Vector3d(vel[i]) - cv).ToVector3() + s.Velocity;
-                pos[i] = new Vector4(p.x, p.y, p.z, pos[i].w);
-                vel[i] = new Vector4(v.x, v.y, v.z, vel[i].w);
+                for (int i = from; i < pl.Count; i++)
+                {
+                    var p = rot * (new Vector3d(pl[i]) - cm).ToVector3() + s.Position;
+                    var v = rot * (new Vector3d(vl[i]) - cv).ToVector3() + s.Velocity;
+                    pl[i] = new Vector4(p.x, p.y, p.z, pl[i].w);
+                    vl[i] = new Vector4(v.x, v.y, v.z, vl[i].w);
+                }
             }
+            Place(pos, vel, start); Place(b.GasPos, b.GasVel, gasStart);
         }
 
         // ---------- perfis ----------

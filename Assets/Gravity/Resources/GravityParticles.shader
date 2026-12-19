@@ -1,5 +1,6 @@
-// Corpos da simulação como pontos de luz somados (aditivo). Lê posição e tipo direto dos buffers da GPU.
-// Cada corpo é um quadrado de 4 vértices virado para o olho; funciona no VR com "single pass instanced" e "multi-pass".
+// Corpos da simulação como pontos de luz somados (aditivo). Lê posição, tipo, estado do gás e o valor da camada
+// direto dos buffers da GPU. Cada corpo é um quadrado de 4 vértices virado para o olho; funciona no VR com
+// "single pass instanced" e "multi-pass".
 Shader "Gravity/Particles"
 {
     SubShader
@@ -19,10 +20,18 @@ Shader "Gravity/Particles"
 
             StructuredBuffer<float4> _Pos;
             StructuredBuffer<float4> _Vel;
+            StructuredBuffer<float4> _GasState;
+            StructuredBuffer<float> _Value;
+            uint _NGas;
             float _StarSize;      // raio do brilho de uma estrela, em kly
             float _MinAngle;      // raio mínimo como fração da distância ao olho (para não sumir de longe)
             float _Brightness;
+            float _GasBrightness;
             float _ShowDark;      // 1 = mostra a matéria escura
+            int _Layer;           // 0 natural; 1..5 camadas (cor pelo valor)
+            float _LogScale;      // 1 = escala logarítmica
+            float _RangeMin, _RangeMax;
+            float _UToK;
 
             struct appdata
             {
@@ -39,6 +48,18 @@ Shader "Gravity/Particles"
                 UNITY_VERTEX_OUTPUT_STEREO
             };
 
+            // mesma rampa de LayerField.Ramp
+            half3 Ramp(float t)
+            {
+                const half3 c0 = half3(0.10, 0.05, 0.35), c1 = half3(0.35, 0.10, 0.65), c2 = half3(0.80, 0.20, 0.45);
+                const half3 c3 = half3(1.00, 0.55, 0.15), c4 = half3(1.00, 0.95, 0.60);
+                t = saturate(t) * 4;
+                if (t < 1) return lerp(c0, c1, t);
+                if (t < 2) return lerp(c1, c2, t - 1);
+                if (t < 3) return lerp(c2, c3, t - 2);
+                return lerp(c3, c4, t - 3);
+            }
+
             v2f vert (appdata v)
             {
                 v2f o;
@@ -54,8 +75,12 @@ Shader "Gravity/Particles"
                 float rnd = frac(w);
                 float2 corner = float2((c == 1 || c == 2) ? 1.0 : -1.0, (c >= 2) ? 1.0 : -1.0);
 
-                bool dark = type < 0.5;
-                if (type < -0.5 || (dark && _ShowDark < 0.5))
+                bool dark = type > -0.5 && type < 0.5;
+                bool gas = pid < _NGas && type > 2.5 && type < 3.5;
+                bool young = type > 3.5;
+                bool showDark = _ShowDark > 0.5 || _Layer == 2 || _Layer == 3;
+                float value = _Layer > 0 ? _Value[pid] : 0;
+                if (type < -0.5 || (dark && !showDark) || (_Layer > 0 && value < 0))
                 {
                     o.pos = float4(0, 0, -10, 1);   // fora do recorte: não desenha
                     return o;
@@ -64,7 +89,10 @@ Shader "Gravity/Particles"
                 float3 wp = mul(unity_ObjectToWorld, float4(p.xyz, 1)).xyz;
                 float scale = length(float3(unity_ObjectToWorld._m00, unity_ObjectToWorld._m10, unity_ObjectToWorld._m20));
                 float dist = distance(wp, _WorldSpaceCameraPos);
-                float size = _StarSize * (dark ? 2.5 : (type > 1.5 ? 0.8 : 1.0));
+                float size = _StarSize * (dark ? 2.5 : (type > 1.5 && !gas ? 0.8 : 1.0));
+                float bright = _Brightness;
+                float4 gs = gas ? _GasState[pid] : 0;
+                if (gas) { size = max(_StarSize, gs.z * 0.7); bright = _GasBrightness * min(1.0, (1.2 * 1.2) / (size * size)); }   // gás rarefeito (h grande) fica mais tênue
                 float r0 = size * scale;
                 float rad = max(r0, dist * _MinAngle);
                 float dim = r0 / rad;   // aumentado de longe, o brilho se espalha (um pouco menos que o fluxo, para as caudas continuarem visíveis)
@@ -76,14 +104,30 @@ Shader "Gravity/Particles"
                 o.uv = corner;
 
                 half3 col;
-                if (dark) col = half3(0.35, 0.18, 0.65) * 0.35;
+                if (_Layer > 0)
+                {
+                    float t = _LogScale > 0.5
+                        ? (log10(max(value, 1e-30)) - log10(_RangeMin)) / (log10(_RangeMax) - log10(_RangeMin))
+                        : (value - _RangeMin) / (_RangeMax - _RangeMin);
+                    col = Ramp(t) * (dark ? 0.6 : 1.0);
+                    bright = _Brightness * 0.8 * (gas ? min(1.0, (1.2 * 1.2) / (size * size)) : 1.0);
+                }
+                else if (gas)
+                {
+                    // gás: frio azulado, morno (hidrogênio ionizado) rosado, quente alaranjado
+                    float T = gs.x * _UToK;
+                    float lt = log10(max(T, 1));
+                    col = lt < 4.5 ? half3(0.35, 0.55, 1.0) : (lt < 5.8 ? half3(1.0, 0.45, 0.65) : half3(1.0, 0.55, 0.25) * 0.6);
+                }
+                else if (young) col = half3(0.6, 0.8, 1.0) * 1.3;   // estrela nascida do gás: jovem, azul
+                else if (dark) col = half3(0.35, 0.18, 0.65) * 0.35;
                 else if (type > 1.5) col = lerp(half3(1.0, 0.72, 0.45), half3(1.0, 0.85, 0.62), rnd);   // bojo: estrelas velhas
                 else
                 {
                     // disco: mistura de estrelas jovens azuladas e velhas amareladas
                     col = rnd < 0.35 ? half3(0.55, 0.70, 1.0) : (rnd < 0.8 ? half3(0.95, 0.93, 0.88) : half3(1.0, 0.78, 0.55));
                 }
-                o.col = col * (_Brightness * dim);
+                o.col = col * (bright * dim);
                 return o;
             }
 

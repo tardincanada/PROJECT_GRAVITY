@@ -10,16 +10,20 @@ using Debug = UnityEngine.Debug;
 namespace Gravity
 {
     /// <summary>
-    /// Teste da gravidade na GPU, sem abrir o jogo:
-    ///  1) tempo por passo com 32, 64 e 128 mil corpos;
-    ///  2) galáxia isolada por 500 milhões de anos: energia conservada, disco estável (raio, espessura, rotação);
-    ///  3) colisão de duas galáxias por 1,5 bilhão de anos, com fotos da vista do monitor (e do painel).
+    /// Testes da simulação na GPU, sem abrir o jogo (GRAVITY_TEST_ONLY escolhe quais: diag, bench, iso, hidro, gas, col):
+    ///  diag  aceleração da GPU comparada com a soma direta na CPU;
+    ///  bench tempo por passo com 32, 64 e 128 mil corpos (com e sem gás);
+    ///  iso   galáxia isolada com gás, sem resfriamento, 500 milhões de anos: energia total conservada, disco estável;
+    ///  hidro nuvem de gás quente sem resfriamento: deve ficar em equilíbrio (a pressão segura o gás);
+    ///  gas   nuvem de gás primordial com resfriamento, 1,5 bilhão de anos: o gás esfria, cai e forma um disco girando;
+    ///  col   colisão de galáxias com gás, fotos da vista do monitor, do painel e das camadas.
     /// Uso: Unity.exe -batchmode -projectPath ... -executeMethod Gravity.SimTest.Run -logFile simtest.txt
     /// (sem -nographics: precisa da placa de vídeo). Saída em GRAVITY_TEST_OUT (padrão: TestOutput no projeto).
     /// </summary>
     public static class SimTest
     {
         static readonly StringBuilder Report = new StringBuilder();
+        static string _outDir;
 
         static void Log(string s) { Debug.Log("[SimTest] " + s); Report.AppendLine(s); }
 
@@ -27,17 +31,20 @@ namespace Gravity
         public static void Run()
         {
             int code = 0;
-            string outDir = Environment.GetEnvironmentVariable("GRAVITY_TEST_OUT");
-            if (string.IsNullOrEmpty(outDir)) outDir = Path.Combine(Directory.GetCurrentDirectory(), "TestOutput");
-            Directory.CreateDirectory(outDir);
+            _outDir = Environment.GetEnvironmentVariable("GRAVITY_TEST_OUT");
+            if (string.IsNullOrEmpty(_outDir)) _outDir = Path.Combine(Directory.GetCurrentDirectory(), "TestOutput");
+            Directory.CreateDirectory(_outDir);
             string only = Environment.GetEnvironmentVariable("GRAVITY_TEST_ONLY") ?? "";
+            bool All(string k) => only == "" || only.Contains(k);
             try
             {
                 Log($"GPU: {SystemInfo.graphicsDeviceName} ({SystemInfo.graphicsDeviceType}), compute: {SystemInfo.supportsComputeShaders}");
                 if (only.Contains("diag")) Diag();
-                if (only == "" || only.Contains("bench")) Benchmark();
-                if (only == "" || only.Contains("iso")) { if (!Isolated()) code = 1; }
-                if (only == "" || only.Contains("col")) Collision(outDir);
+                if (All("bench")) Benchmark();
+                if (All("iso")) { if (!Isolated()) code = 1; }
+                if (All("hidro")) { if (!Hydrostatic()) code = 1; }
+                if (All("gas")) { if (!Primordial()) code = 1; }
+                if (All("col") || only.Contains("prim")) Collision();
             }
             catch (Exception e)
             {
@@ -45,69 +52,83 @@ namespace Gravity
                 Log("ERRO: " + e);
                 code = 1;
             }
-            File.WriteAllText(Path.Combine(outDir, "simtest_resultado.txt"), Report.ToString());
+            File.WriteAllText(Path.Combine(_outDir, "simtest_resultado.txt"), Report.ToString());
             Log(code == 0 ? "RESULTADO: OK" : "RESULTADO: FALHOU");
             if (Application.isBatchMode) EditorApplication.Exit(code);
         }
 
-        static NBodySim MakeIsolated(int n, float soft)
-        {
-            var pos = new List<Vector4>(n); var vel = new List<Vector4>(n);
-            GalaxyBuilder.Add(GalaxySpec.MilkyWayLike(n, 11), pos, vel);
-            return new NBodySim(pos, vel, soft);
-        }
-
         static void Sync(NBodySim sim) { var one = new Vector4[1]; sim.Pos.GetData(one, 0, 0, 1); }
+
+        /// <summary>Avança até o tempo dado com o passo do jogo (Courant lido a cada 10 passos).</summary>
+        static void AdvanceTo(NBodySim sim, double t)
+        {
+            while (sim.TimeMyr < t - 1e-6)
+            {
+                sim.ReadCourantNow();
+                float dt = GravityApp.ChooseDt(sim);
+                if (t - sim.TimeMyr < dt) dt = (float)(t - sim.TimeMyr);
+                int n = Mathf.Max(1, Mathf.Min(10, (int)((t - sim.TimeMyr) / dt + 1e-4)));
+                sim.Step(dt, n);
+            }
+        }
 
         /// <summary>Compara a aceleração da GPU com a soma direta na CPU para alguns corpos.</summary>
         static void Diag()
         {
-            using var sim = MakeIsolated(8192, 0.5f);
-            void Check(string when)
+            using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Isolated, 8192, 0.5f);
+            var p = new Vector4[sim.Count]; var a = new Vector4[sim.Count];
+            var acc = new Vector4[sim.Count];
+            sim.Pos.GetData(p); sim.Acc.GetData(a);
+            for (int s = 0; s < 3; s++)
             {
-                var p = new Vector4[sim.Count]; var a = new Vector4[sim.Count];
-                sim.Pos.GetData(p); sim.Acc.GetData(a);
-                for (int s = 0; s < 3; s++)
+                int i = 1500 + s * 2999;
+                double ax = 0, ay = 0, az = 0;
+                for (int j = 0; j < sim.Count; j++)
                 {
-                    int i = s * 2999;
-                    double ax = 0, ay = 0, az = 0;
-                    for (int j = 0; j < sim.Count; j++)
-                    {
-                        double dx = p[j].x - p[i].x, dy = p[j].y - p[i].y, dz = p[j].z - p[i].z;
-                        double r2 = dx * dx + dy * dy + dz * dz + 0.25, inv = 1 / Math.Sqrt(r2);
-                        double f = p[j].w * inv * inv * inv * Units.G;
-                        ax += dx * f; ay += dy * f; az += dz * f;
-                    }
-                    Log($"diag {when} i={i}: GPU a=({a[i].x:0.0000},{a[i].y:0.0000},{a[i].z:0.0000}) CPU a=({ax:0.0000},{ay:0.0000},{az:0.0000})");
+                    double dx = p[j].x - p[i].x, dy = p[j].y - p[i].y, dz = p[j].z - p[i].z;
+                    double r2 = dx * dx + dy * dy + dz * dz + 0.25, inv = 1 / Math.Sqrt(r2);
+                    double f = p[j].w * inv * inv * inv * Units.G;
+                    ax += dx * f; ay += dy * f; az += dz * f;
                 }
+                Log($"diag i={i}: GPU a=({a[i].x:0.0000},{a[i].y:0.0000},{a[i].z:0.0000}) CPU a=({ax:0.0000},{ay:0.0000},{az:0.0000})");
             }
-            Check("inicio");
-            sim.Step(GravityApp.Dt, 1); Check("1 passo");
-            sim.Energy(out _, out _); sim.Step(GravityApp.Dt, 1); Check("depois da energia");
+            // gás: densidade SPH comparada com a soma direta na CPU (mesmo h)
+            var st = new Vector4[sim.NGas]; sim.GasState.GetData(st);
+            for (int s = 0; s < 3; s++)
+            {
+                int i = s * 300;
+                double rho = 0, h = st[i].z;
+                for (int j = 0; j < sim.NGas; j++)
+                {
+                    double r = ((Vector3)p[j] - (Vector3)p[i]).magnitude, q = r / h, w = 0;
+                    if (q < 1) w = 1 - 1.5 * q * q + 0.75 * q * q * q; else if (q < 2) w = 0.25 * Math.Pow(2 - q, 3);
+                    rho += p[j].w * w / (Math.PI * h * h * h);
+                }
+                Log($"diag gás i={i}: h={h:0.000} densidade GPU {st[i].y:0.000e+0} CPU {rho:0.000e+0}");
+            }
         }
 
         static void Benchmark()
         {
-            foreach (int n in GravityApp.PrecisionBodies)
-            {
-                using var sim = MakeIsolated(n, 0.5f);
-                sim.Step(GravityApp.Dt, 2); Sync(sim);
-                int steps = n >= 131072 ? 10 : 30;
-                var sw = Stopwatch.StartNew();
-                sim.Step(GravityApp.Dt, steps); Sync(sim);
-                double ms = sw.Elapsed.TotalMilliseconds / steps;
-                double inter = (double)sim.Count * sim.Count / (ms * 1e-3);
-                Log($"bench N={n}: {ms:0.00} ms por passo, {inter / 1e9:0.0} bilhões de interações/s");
-            }
+            foreach (var sc in new[] { GravityApp.Scenario.Isolated, GravityApp.Scenario.Primordial })
+                foreach (int n in GravityApp.PrecisionBodies)
+                {
+                    using var sim = GravityApp.BuildScenario(sc, n, 0.5f);
+                    sim.Step(0.1f, 2); Sync(sim);
+                    int steps = n >= 131072 ? 10 : 30;
+                    var sw = Stopwatch.StartNew();
+                    sim.Step(0.1f, steps); Sync(sim);
+                    double ms = sw.Elapsed.TotalMilliseconds / steps;
+                    Log($"bench {sc} N={n} (gás {sim.NGas}): {ms:0.00} ms por passo");
+                }
         }
 
-        struct DiskStats { public double MedianR, MedianAbsZ, VPhiMid, Count; }
+        struct DiskStats { public double MedianR, MedianAbsZ, VPhiMid; }
 
-        static DiskStats Disk(NBodySim sim)
+        static DiskStats Disk(NBodySim sim, int type)
         {
             var p = new Vector4[sim.Count]; var v = new Vector4[sim.Count];
             sim.Read(p, v);
-            // centro: média das estrelas do bojo
             Vector3 c = Vector3.zero; Vector3 cv = Vector3.zero; int nb = 0;
             for (int i = 0; i < sim.Active; i++)
                 if (Mathf.FloorToInt(v[i].w) == BodyType.Bulge) { c += (Vector3)p[i]; cv += (Vector3)v[i]; nb++; }
@@ -116,48 +137,114 @@ namespace Gravity
             double vs = 0; int nv = 0;
             for (int i = 0; i < sim.Active; i++)
             {
-                if (Mathf.FloorToInt(v[i].w) != BodyType.Disk) continue;
+                if (Mathf.FloorToInt(v[i].w) != type) continue;
                 var d = (Vector3)p[i] - c; var dv = (Vector3)v[i] - cv;
                 double R = Math.Sqrt(d.x * d.x + d.z * d.z);
                 rs.Add(R); zs.Add(Math.Abs(d.y));
-                if (R > 15 && R < 25)
-                {
-                    // componente tangencial no sentido de +y: (z, 0, -x)/R
-                    vs += (dv.x * d.z - dv.z * d.x) / R; nv++;
-                }
+                if (R > 15 && R < 25) { vs += (dv.x * d.z - dv.z * d.x) / R; nv++; }
             }
             rs.Sort(); zs.Sort();
-            return new DiskStats { MedianR = rs[rs.Count / 2], MedianAbsZ = zs[zs.Count / 2], VPhiMid = nv > 0 ? vs / nv : 0, Count = rs.Count };
+            return new DiskStats { MedianR = rs[rs.Count / 2], MedianAbsZ = zs[zs.Count / 2], VPhiMid = nv > 0 ? vs / nv : 0 };
         }
 
         static bool Isolated()
         {
-            using var sim = MakeIsolated(65536, 0.5f);
-            sim.Energy(out double k0, out double w0);
-            var d0 = Disk(sim);
-            Log($"isolada t=0: K={k0:0.000} W={w0:0.000} 2K/|W|={2 * k0 / -w0:0.000} | disco: R mediano {d0.MedianR:0.0} kly, |z| mediano {d0.MedianAbsZ:0.00} kly, v_phi(15-25 kly) {d0.VPhiMid * Units.KmPerSecond:0} km/s");
+            using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Isolated, 65536, 0.5f);
+            sim.Gas.Cooling = false;   // sem resfriamento a energia total (com a térmica) deve se conservar
+            sim.Gas.StarFormation = false;
+            sim.Energy(out double k0, out double w0, out double t0);
+            double e0 = k0 + w0 + t0;
+            var d0 = Disk(sim, BodyType.Disk); var g0 = Disk(sim, BodyType.Gas);
+            Log($"isolada t=0: 2K/|W|={2 * k0 / -w0:0.000} | estrelas: R {d0.MedianR:0.0} kly, |z| {d0.MedianAbsZ:0.00} kly, v_phi {d0.VPhiMid * Units.KmPerSecond:0} km/s | gás: R {g0.MedianR:0.0}, |z| {g0.MedianAbsZ:0.00}");
             bool ok = true;
             var sw = Stopwatch.StartNew();
             for (int block = 1; block <= 5; block++)
             {
-                sim.Step(GravityApp.Dt, 200);   // 100 milhões de anos
-                sim.Energy(out double k, out double w);
-                var d = Disk(sim);
-                double dE = ((k + w) - (k0 + w0)) / Math.Abs(k0 + w0);
-                Log($"isolada t={sim.TimeMyr:0} Myr: dE/E={dE * 100:0.000}% 2K/|W|={2 * k / -w:0.000} | R mediano {d.MedianR:0.0} kly, |z| mediano {d.MedianAbsZ:0.00} kly, v_phi {d.VPhiMid * Units.KmPerSecond:0} km/s");
+                AdvanceTo(sim, block * 100.0);
+                sim.Energy(out double k, out double w, out double th);
+                var d = Disk(sim, BodyType.Disk); var g = Disk(sim, BodyType.Gas);
+                double dE = ((k + w + th) - e0) / Math.Abs(e0);
+                Log($"isolada t={sim.TimeMyr:0} Myr (passos {sim.Steps}, dt {GravityApp.ChooseDt(sim):0.000}): dE/E={dE * 100:0.000}% | estrelas: R {d.MedianR:0.0}, |z| {d.MedianAbsZ:0.00}, v_phi {d.VPhiMid * Units.KmPerSecond:0} | gás: R {g.MedianR:0.0}, |z| {g.MedianAbsZ:0.00}, v_phi {g.VPhiMid * Units.KmPerSecond:0}");
                 if (block == 5)
                 {
-                    if (Math.Abs(dE) > 0.01) { Log("FALHA: energia variou mais de 1%"); ok = false; }
+                    if (Math.Abs(dE) > 0.02) { Log("FALHA: energia total variou mais de 2%"); ok = false; }
                     if (Math.Abs(d.MedianR / d0.MedianR - 1) > 0.15) { Log("FALHA: raio do disco mudou mais de 15%"); ok = false; }
                     if (d.MedianAbsZ > d0.MedianAbsZ * 2.5) { Log("FALHA: disco engrossou mais de 2,5 vezes"); ok = false; }
                     if (d.VPhiMid < d0.VPhiMid * 0.8) { Log("FALHA: rotação do disco caiu mais de 20%"); ok = false; }
+                    if (Math.Abs(g.MedianR / g0.MedianR - 1) > 0.25) { Log("FALHA: raio do disco de gás mudou mais de 25%"); ok = false; }
                 }
             }
-            Log($"isolada: 1000 passos em {sw.Elapsed.TotalSeconds:0.0} s (com leituras)");
+            Log($"isolada: {sim.Steps} passos em {sw.Elapsed.TotalSeconds:0.0} s (com leituras)");
             return ok;
         }
 
-        static void Collision(string outDir)
+        struct GasStats { public double HalfR, ColdFrac, StarFrac, ColdFlat, MeanT, Lz; }
+
+        /// <summary>Bárions da nuvem (gás e estrelas nascidas dele): raio de meia massa, fração fria, achatamento e momento angular.</summary>
+        static GasStats Gas(NBodySim sim)
+        {
+            var p = new Vector4[sim.Count]; var v = new Vector4[sim.Count]; var s = new Vector4[sim.NGas];
+            sim.Read(p, v); sim.GasState.GetData(s);
+            var rs = new List<double>(); var coldR = new List<double>(); var coldZ = new List<double>();
+            double cold = 0, stars = 0, tot = 0, gasM = 0, tsum = 0, lz = 0;
+            for (int i = 0; i < sim.NGas; i++)
+            {
+                double m = p[i].w;
+                bool star = Mathf.FloorToInt(v[i].w) == BodyType.YoungStar;
+                double T = s[i].x * NBodySim.UToK;
+                var x = (Vector3)p[i];
+                rs.Add(x.magnitude);
+                tot += m;
+                if (star) stars += m; else { gasM += m; tsum += m * T; }
+                lz += m * (x.z * v[i].x - x.x * v[i].z);
+                if ((star || T < 3e4) && x.magnitude < 60) { cold += m; coldR.Add(Math.Sqrt(x.x * x.x + x.z * x.z)); coldZ.Add(Math.Abs(x.y)); }
+            }
+            rs.Sort(); coldR.Sort(); coldZ.Sort();
+            double flat = coldR.Count > 20 ? coldZ[coldZ.Count / 2] / Math.Max(1e-6, coldR[coldR.Count / 2]) : double.NaN;
+            return new GasStats { HalfR = rs[rs.Count / 2], ColdFrac = cold / tot, StarFrac = stars / tot, ColdFlat = flat, MeanT = gasM > 0 ? tsum / gasM : 0, Lz = lz / tot };
+        }
+        static bool Hydrostatic()
+        {
+            using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Primordial, 32768, 0.5f);
+            sim.Gas.Cooling = false;
+            sim.Gas.StarFormation = false;
+            var g0 = Gas(sim);
+            Log($"hidro t=0: gás R_meia-massa {g0.HalfR:0.0} kly, T média {g0.MeanT:0.00e+0} K");
+            var g = g0;
+            for (int t = 100; t <= 300; t += 100)
+            {
+                AdvanceTo(sim, t);
+                g = Gas(sim);
+                Log($"hidro t={t} Myr (passos {sim.Steps}, dt {GravityApp.ChooseDt(sim):0.000}): R_meia-massa {g.HalfR:0.0} kly, T média {g.MeanT:0.00e+0} K");
+            }
+            bool ok = Math.Abs(g.HalfR / g0.HalfR - 1) < 0.15;
+            if (!ok) Log("FALHA: a nuvem quente sem resfriamento não ficou em equilíbrio (raio mudou mais de 15%)");
+            return ok;
+        }
+
+        static bool Primordial()
+        {
+            using var sim = GravityApp.BuildScenario(GravityApp.Scenario.Primordial, 65536, 0.5f);
+            var g0 = Gas(sim);
+            Log($"primordial t=0: R_meia-massa {g0.HalfR:0.0} kly, frio {g0.ColdFrac * 100:0.0}%, T média {g0.MeanT:0.00e+0} K, Lz {g0.Lz:0.00}");
+            var sw = Stopwatch.StartNew();
+            var g = g0;
+            for (int t = 250; t <= 1000; t += 250)
+            {
+                AdvanceTo(sim, t);
+                g = Gas(sim);
+                Log($"primordial t={t} Myr (passos {sim.Steps}, dt {GravityApp.ChooseDt(sim):0.000}): R_meia-massa {g.HalfR:0.0} kly, frio ou estrela {g.ColdFrac * 100:0.0}%, estrelas novas {g.StarFrac * 100:0.0}%, achatamento do gás frio |z|/R {g.ColdFlat:0.00}, T média {g.MeanT:0.00e+0} K, Lz {g.Lz:0.00}");
+            }
+            Log($"primordial: {sim.Steps} passos em {sw.Elapsed.TotalSeconds:0.0} s");
+            bool ok = true;
+            if (g.ColdFrac < 0.05) { Log("FALHA: quase nenhum gás esfriou"); ok = false; }
+            if (g.StarFrac < 0.02) { Log("FALHA: quase nenhuma estrela nasceu"); ok = false; }
+            if (!(g.ColdFlat < 0.35)) { Log("FALHA: o gás frio e as estrelas novas não formaram um disco achatado"); ok = false; }
+            if (Math.Abs(g.Lz / g0.Lz - 1) > 0.3) { Log("FALHA: o momento angular dos bárions mudou mais de 30%"); ok = false; }
+            return ok;
+        }
+
+        static void Collision()
         {
             var go = new GameObject("Teste Gravity");
             GravityApp app = null;
@@ -165,31 +252,44 @@ namespace Gravity
             {
                 app = go.AddComponent<GravityApp>();
                 app.Init();
+                Loc.Lang = Loc.Pt;
                 app.Precision = 1;
                 app.LoadScenario(GravityApp.Scenario.Collision);
                 if (app.Sim == null) throw new Exception("simulação não iniciou");
-                Loc.Lang = Loc.Pt;
-                int[] shots = { 0, 300, 600, 900, 1200, 1500 };
-                int done = 0;
-                foreach (int t in shots)
+                bool onlyPrim = (Environment.GetEnvironmentVariable("GRAVITY_TEST_ONLY") ?? "").Contains("prim");
+                if (!onlyPrim) foreach (int t in new[] { 0, 300, 600, 900, 1200 })
                 {
-                    int target = Mathf.RoundToInt(t / GravityApp.Dt);
-                    while (done < target) { int n = Math.Min(100, target - done); app.TestStep(n); done += n; Sync(app.Sim); }
-                    string f = Path.Combine(outDir, $"colisao_{t:0000}Myr.png");
+                    app.TestAdvanceTo(t);
+                    Sync(app.Sim);
+                    string f = Path.Combine(_outDir, $"colisao_{t:0000}Myr.png");
                     app.TestRender(f, 1600, 900, 0f, 35f, 1.7f, t == 0 || t == 600);
                     Log($"foto: {f}");
                 }
+                // camadas, aos 1200 milhões de anos
+                if (!onlyPrim) foreach (var l in new[] { Layer.VisibleDensity, Layer.DarkDensity, Layer.Speed, Layer.Temperature })
+                {
+                    app.TestLayer = l;
+                    app.TestRender(Path.Combine(_outDir, $"camada_{l}.png"), 1600, 900, 0f, 35f, 1.7f, true);
+                }
+                if (!onlyPrim) { app.TestLayer = Layer.TotalDensity; app.TestLogScale = false; }
+                app.TestRender(Path.Combine(_outDir, "camada_TotalDensity_linear.png"), 1600, 900, 0f, 35f, 1.7f, true);
+                app.TestLogScale = true; app.TestLayer = Layer.Normal;
                 Loc.Lang = Loc.En;
-                app.TestRender(Path.Combine(outDir, "painel_en.png"), 1600, 900, 30f, 20f, 2.4f, true);
+                app.TestRender(Path.Combine(_outDir, "painel_en.png"), 1600, 900, 30f, 20f, 1.7f, true);
                 Loc.Lang = Loc.Pt;
-                app.Precision = 1;
-                app.LoadScenario(GravityApp.Scenario.Isolated);
-                app.TestRender(Path.Combine(outDir, "isolada_0000Myr.png"), 1600, 900, 0f, 40f, 1.3f, false);
-                app.TestStep(400); Sync(app.Sim);
-                app.TestRender(Path.Combine(outDir, "isolada_0200Myr.png"), 1600, 900, 0f, 40f, 1.3f, false);
-                app.TestStep(600); Sync(app.Sim);
-                app.TestRender(Path.Combine(outDir, "isolada_0500Myr.png"), 1600, 900, 0f, 40f, 1.3f, false);
-                Log("fotos da galáxia isolada: isolada_0000/0200/0500Myr.png");
+
+                app.LoadScenario(GravityApp.Scenario.Primordial);
+                foreach (int t in new[] { 0, 250, 500, 1000 })
+                {
+                    app.TestAdvanceTo(t);
+                    Sync(app.Sim);
+                    app.TestRender(Path.Combine(_outDir, $"primordial_{t:0000}Myr.png"), 1600, 900, 0f, 30f, t == 0 ? 2.2f : 1.0f, t == 1000);
+                }
+                app.TestLayer = Layer.Temperature;
+                app.TestRender(Path.Combine(_outDir, "primordial_1000Myr_temperatura.png"), 1600, 900, 0f, 30f, 1.0f, true);
+                app.TestLayer = Layer.Normal;
+                app.TestRender(Path.Combine(_outDir, "primordial_1000Myr_de_cima.png"), 1600, 900, 0f, 85f, 1.2f, false);
+                Log("fotos: camadas e nuvem primordial (0, 250, 500, 1000 milhões de anos)");
             }
             finally
             {

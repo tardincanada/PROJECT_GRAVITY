@@ -9,6 +9,25 @@ namespace Gravity
         public NBodySim Sim => _sim;
         public int Precision { get => _precision; set => _precision = Mathf.Clamp(value, 0, PrecisionBodies.Length - 1); }
 
+        public Layer TestLayer { get => _particles.Layer; set => _particles.Layer = value; }
+        public bool TestLogScale { get => _particles.LogScale; set => _particles.LogScale = value; }
+
+        /// <summary>Avança até o tempo dado (Myr), com o passo escolhido como no jogo (Courant lido a cada 10 passos).</summary>
+        public void TestAdvanceTo(double timeMyr)
+        {
+            if (_sim == null) return;
+            while (_sim.TimeMyr < timeMyr - 1e-6)
+            {
+                _sim.ReadCourantNow();
+                float dt = ChooseDt(_sim);
+                int n = Mathf.Max(1, Mathf.Min(10, Mathf.FloorToInt((float)((timeMyr - _sim.TimeMyr) / dt + 1e-4))));
+                if ((timeMyr - _sim.TimeMyr) < dt) dt = (float)(timeMyr - _sim.TimeMyr);
+                _sim.Step(dt, n);
+            }
+            _speedIndex = NormalSpeed;
+            _effSpeed = Speeds[NormalSpeed];
+        }
+
         public void TestStep(int steps)
         {
             _sim?.Step(Dt, steps);
@@ -25,7 +44,7 @@ namespace Gravity
             var rot = Quaternion.Euler(_pitch, _yaw, 0f);
             _cam.transform.localRotation = rot;
             _cam.transform.localPosition = _universe.position - rot * Vector3.forward * _camDist;
-            _particles.Apply();
+            UpdateLayer();
             _boundary.gameObject.SetActive(_showBoundary);
             _panelVisible = panel;
             _panel.PointerValid = false;

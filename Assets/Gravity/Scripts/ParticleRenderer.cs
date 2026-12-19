@@ -5,7 +5,7 @@ namespace Gravity
 {
     /// <summary>
     /// Desenha os corpos da simulação. Fica num objeto filho do "universo" (escala = metros por kly).
-    /// A malha só tem os índices dos quadrados; a posição de cada corpo vem do buffer da GPU no shader.
+    /// A malha só tem os índices dos quadrados; posição, tipo, gás e valor da camada vêm dos buffers da GPU no shader.
     /// </summary>
     public class ParticleRenderer : MonoBehaviour
     {
@@ -16,9 +16,12 @@ namespace Gravity
         public float StarSize = 0.35f;     // kly
         public float MinAngle = 0.0011f;   // ~0,06° (um pouco mais que um pixel do Quest 3)
         public float Brightness = 0.4f;
+        public float GasBrightness = 0.10f;
         public bool ShowDark;
+        public Layer Layer;
+        public bool LogScale = true;
 
-        public void Bind(NBodySim sim)
+        public void Bind(NBodySim sim, LayerField layers)
         {
             if (_mat == null)
             {
@@ -47,8 +50,12 @@ namespace Gravity
                 _mesh.bounds = new Bounds(Vector3.zero, Vector3.one * 20000f);
                 GetComponent<MeshFilter>().sharedMesh = _mesh;
             }
+            layers.Ensure(sim);
             _mat.SetBuffer("_Pos", sim.Pos);
             _mat.SetBuffer("_Vel", sim.Vel);
+            _mat.SetBuffer("_GasState", sim.GasState);
+            _mat.SetBuffer("_Value", layers.Values);
+            _mat.SetInt("_NGas", sim.NGas);
             Apply();
         }
 
@@ -58,7 +65,14 @@ namespace Gravity
             _mat.SetFloat("_StarSize", StarSize);
             _mat.SetFloat("_MinAngle", MinAngle);
             _mat.SetFloat("_Brightness", Brightness);
+            _mat.SetFloat("_GasBrightness", GasBrightness);
             _mat.SetFloat("_ShowDark", ShowDark ? 1f : 0f);
+            _mat.SetInt("_Layer", (int)Layer);
+            _mat.SetFloat("_LogScale", LogScale ? 1f : 0f);
+            var r = LayerField.RangeFor(Layer, LogScale);
+            _mat.SetFloat("_RangeMin", r.Min);
+            _mat.SetFloat("_RangeMax", r.Max);
+            _mat.SetFloat("_UToK", NBodySim.UToK);
         }
 
         void OnDestroy()

@@ -42,25 +42,107 @@ void Accel(uint3 id : SV_DispatchThreadID, uint gi : SV_GroupIndex)
     _Acc[id.x] = float4(a * _G, 0);
 }
 
+// ---------- gás: pressão (GasAcc, calculada em Gas.compute) e resfriamento ----------
+
+RWStructuredBuffer<float4> _GasState;   // (u, densidade, h, h seguinte)
+RWStructuredBuffer<float4> _GasAcc;     // (aceleração da pressão, du/dt)
+uint _NGas;
+float _UToK;        // temperatura (K) por unidade de u
+float _UFloor;      // u mínimo (piso de temperatura, ~10 mil K: o fundo ultravioleta mantém o gás ionizado)
+float _CoolLog;     // log10 do fator: du/dt = -densidade · 10^(log Λ + _CoolLog)
+float _Cooling;     // 1 = resfriamento ligado
+// formação de estrelas: gás denso e frio vira estrela com probabilidade 1 - exp(-eficiência · dt / t_queda_livre)
+float _SFDensity;   // densidade mínima (unidades do código)
+float _SFTemp;      // temperatura máxima (K)
+float _SFEff;       // eficiência por tempo de queda livre
+uint _Seed;
+
+bool IsGas(uint i) { float t = floor(_Vel[i].w); return i < _NGas && t > 2.5 && t < 3.5; }
+
+float Rand(uint i)
+{
+    uint h = i * 747796405u + _Seed * 2891336453u;
+    h = ((h >> ((h >> 28) + 4)) ^ h) * 277803737u;
+    h = (h >> 22) ^ h;
+    return h / 4294967296.0;
+}
+
+// Resfriamento radiativo do gás primordial (hidrogênio + hélio, sem metais), equilíbrio de ionização colisional.
+// log10 Λ (erg cm³ s⁻¹) de log T = 4,00 a 8,00 a cada 0,25 (aprox. Sutherland & Dopita 1993, [Fe/H] = -∞):
+// pico do hidrogênio perto de 18 mil K, do hélio perto de 100 mil K, bremsstrahlung acima de 10 milhões de K.
+static const float LogLambda[17] = { -23.4, -22.0, -22.45, -22.5, -22.2, -22.4, -22.75, -23.0, -23.15,
+                                     -23.25, -23.3, -23.3, -23.25, -23.15, -23.05, -22.95, -22.85 };
+
+float LogCooling(float T)
+{
+    float lt = log10(max(T, 1.0));
+    if (lt < 4.0) return -40.0;
+    float x = min((lt - 4.0) / 0.25, 15.999);
+    int k = (int)x;
+    return lerp(LogLambda[k], LogLambda[k + 1], x - k);
+}
+
+/// u depois de resfriar por dt (em sub-passos com decaimento exponencial: nunca fica negativo).
+float Cool(float u, float rho, float dt)
+{
+    const int SUB = 8;
+    float h = dt / SUB;
+    for (int k = 0; k < SUB; k++)
+    {
+        float T = u * _UToK;
+        if (u <= _UFloor) break;
+        float rate = rho * pow(10.0, LogCooling(T) + _CoolLog);   // du/dt
+        u = max(_UFloor, u * exp(-rate * h / max(u, 1e-12)));
+    }
+    return u;
+}
+
+float3 TotalAcc(uint i)
+{
+    float3 a = _Acc[i].xyz;
+    if (IsGas(i)) a += _GasAcc[i].xyz;
+    return a;
+}
+
 [numthreads(TILE, 1, 1)]
 void KickDrift(uint3 id : SV_DispatchThreadID)
 {
-    float4 v = _Vel[id.x];
+    uint i = id.x;
+    float4 v = _Vel[i];
     if (v.w < 0) return;
-    v.xyz += _Acc[id.x].xyz * (0.5 * _Dt);
-    _Vel[id.x] = v;
-    float4 p = _Pos[id.x];
+    v.xyz += TotalAcc(i) * (0.5 * _Dt);
+    _Vel[i] = v;
+    float4 p = _Pos[i];
     p.xyz += v.xyz * _Dt;
-    _Pos[id.x] = p;
+    _Pos[i] = p;
+    if (IsGas(i))
+    {
+        float4 s = _GasState[i];
+        s.x = max(_UFloor, s.x + _GasAcc[i].w * (0.5 * _Dt));
+        _GasState[i] = s;
+    }
 }
 
 [numthreads(TILE, 1, 1)]
 void Kick(uint3 id : SV_DispatchThreadID)
 {
-    float4 v = _Vel[id.x];
+    uint i = id.x;
+    float4 v = _Vel[i];
     if (v.w < 0) return;
-    v.xyz += _Acc[id.x].xyz * (0.5 * _Dt);
-    _Vel[id.x] = v;
+    v.xyz += TotalAcc(i) * (0.5 * _Dt);
+    if (IsGas(i))
+    {
+        float4 s = _GasState[i];
+        s.x = max(_UFloor, s.x + _GasAcc[i].w * (0.5 * _Dt));
+        if (_Cooling > 0.5) s.x = Cool(s.x, s.y, _Dt);
+        _GasState[i] = s;
+        if (_SFEff > 0 && s.y > _SFDensity && s.x * _UToK < _SFTemp)
+        {
+            float tff = sqrt(3.0 * 3.14159265 / (32.0 * _G * s.y));
+            if (Rand(i) < 1.0 - exp(-_SFEff * _Dt / tff)) v.w = 4.0 + frac(v.w);   // nasce uma estrela (tipo 4)
+        }
+    }
+    _Vel[i] = v;
 }
 
 // Potencial de cada corpo (só para os testes de energia): Acc.w = -G Σ m_j / sqrt(r² + ε²), sem o próprio corpo.

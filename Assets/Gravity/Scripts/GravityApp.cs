@@ -12,7 +12,7 @@ namespace Gravity
     /// </summary>
     public partial class GravityApp : MonoBehaviour
     {
-        public enum Scenario { Isolated, Collision }
+        public enum Scenario { Isolated, Collision, Primordial }
 
         // ---------- Configuração ----------
 
@@ -21,7 +21,8 @@ namespace Gravity
         public const int NormalSpeed = 3;                    // 10 milhões de anos por segundo
         public static readonly int[] PrecisionBodies = { 32768, 65536, 131072 };
         static readonly float[] PrecisionSoftening = { 0.6f, 0.5f, 0.4f };
-        public const float Dt = 0.5f;                        // passo da simulação, Myr
+        public const float Dt = 0.5f;                        // passo máximo da simulação, Myr (com gás, a condição de Courant pode pedir menos)
+        public const float DtMin = 0.05f;
         public const float UniverseRadius = 500f;            // modo 1: esfera de 1 milhão de anos-luz de diâmetro (kly)
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -33,6 +34,8 @@ namespace Gravity
         // ---------- Estado ----------
 
         NBodySim _sim;
+        LayerField _layers;
+        float _dt = Dt;
         ParticleRenderer _particles;
         Transform _rig, _universe, _boundary, _leftMarker, _rightMarker;
         Camera _cam;
@@ -74,6 +77,7 @@ namespace Gravity
             BuildUniverse();
             BuildHandMarkers();
             BuildPanel();
+            if (NBodySim.Supported) _layers = new LayerField();
             if (!NBodySim.Supported) _error = Loc.T("Esta placa de vídeo não roda compute shaders.", "This graphics card cannot run compute shaders.");
             else LoadScenario(_scenario);
         }
@@ -82,6 +86,7 @@ namespace Gravity
         {
             Application.onBeforeRender -= ApplyHeadPose;
             _sim?.Dispose();
+            _layers?.Dispose();
         }
 
         // ---------- Construção da cena ----------
@@ -188,34 +193,9 @@ namespace Gravity
             _error = null;
             try
             {
-                int n = PrecisionBodies[_precision];
-                var pos = new List<Vector4>(n); var vel = new List<Vector4>(n);
-                if (sc == Scenario.Isolated)
-                {
-                    var g = GalaxySpec.MilkyWayLike(n, 11);
-                    GalaxyBuilder.Add(g, pos, vel);
-                }
-                else
-                {
-                    var g1 = GalaxySpec.MilkyWayLike(n / 2, 21);
-                    var g2 = GalaxySpec.MilkyWayLike(n / 2, 37);
-                    // órbita quase parabólica, com passagem a ~40 mil anos-luz (no plano x-z)
-                    float M = g1.TotalMass + g2.TotalMass, d = 400f, rp = 40f;
-                    float vesc = Mathf.Sqrt(2f * Units.G * M / d), v = 0.95f * vesc;
-                    float vt = Mathf.Sqrt(2f * Units.G * M * rp) / d;
-                    float vr = -Mathf.Sqrt(Mathf.Max(0f, v * v - vt * vt));
-                    var rel = new Vector3(d, 0f, 0f); var relV = new Vector3(vr, 0f, vt);
-                    float f1 = g2.TotalMass / M, f2 = g1.TotalMass / M;
-                    g1.Position = -rel * f1; g1.Velocity = -relV * f1;
-                    g2.Position = rel * f2; g2.Velocity = relV * f2;
-                    // momento angular da órbita aponta para -y: a primeira gira junto (prógrada), a segunda inclinada
-                    g1.SpinAxis = Quaternion.Euler(20f, 0f, 0f) * Vector3.down;
-                    g2.SpinAxis = Quaternion.Euler(0f, 0f, 70f) * Vector3.down;
-                    GalaxyBuilder.Add(g1, pos, vel);
-                    GalaxyBuilder.Add(g2, pos, vel);
-                }
-                _sim = new NBodySim(pos, vel, PrecisionSoftening[_precision]);
-                _particles.Bind(_sim);
+                _sim = BuildScenario(sc, PrecisionBodies[_precision], PrecisionSoftening[_precision]);
+                _particles.Bind(_sim, _layers);
+                _dt = Dt;
                 // primeira estimativa de passos por quadro (~4 bilhões de interações por quadro); depois se ajusta
                 _stepBudget = Mathf.Clamp(4e9f / ((float)_sim.Count * _sim.Count), 0.1f, 32f);
                 _stepCredit = 0f; _debt = 0f; _effSpeed = 0f;
@@ -228,10 +208,54 @@ namespace Gravity
             }
         }
 
+        /// <summary>Monta as condições iniciais de um cenário com n corpos (também usado pelos testes).</summary>
+        public static NBodySim BuildScenario(Scenario sc, int n, float softening)
+        {
+            var b = new Bodies();
+            var gas = GasParams.Default(1.5f);
+            if (sc == Scenario.Isolated)
+            {
+                GalaxyBuilder.Add(GalaxySpec.MilkyWayLike(n, 11), b);
+            }
+            else if (sc == Scenario.Primordial)
+            {
+                // nuvem de 500 mil anos-luz: células maiores para o gás rarefeito de fora
+                gas = GasParams.Default(4f);
+                gas.HMin = 1.0f; gas.MaxR = 6; gas.HMax = 12f;   // gás de fora rarefeito: h grande, busca mais larga; h mínimo de mil anos-luz até existir formação de estrelas (marco 3)
+                GalaxyBuilder.Add(GalaxySpec.PrimordialCloud(n, 5), b);
+            }
+            else
+            {
+                var g1 = GalaxySpec.MilkyWayLike(n / 2, 21);
+                var g2 = GalaxySpec.MilkyWayLike(n / 2, 37);
+                // órbita quase parabólica, com passagem a ~40 mil anos-luz (no plano x-z)
+                float M = g1.TotalMass + g2.TotalMass, d = 400f, rp = 40f;
+                float vesc = Mathf.Sqrt(2f * Units.G * M / d), v = 0.95f * vesc;
+                float vt = Mathf.Sqrt(2f * Units.G * M * rp) / d;
+                float vr = -Mathf.Sqrt(Mathf.Max(0f, v * v - vt * vt));
+                var rel = new Vector3(d, 0f, 0f); var relV = new Vector3(vr, 0f, vt);
+                float f1 = g2.TotalMass / M, f2 = g1.TotalMass / M;
+                g1.Position = -rel * f1; g1.Velocity = -relV * f1;
+                g2.Position = rel * f2; g2.Velocity = relV * f2;
+                // momento angular da órbita aponta para -y: a primeira gira junto (prógrada), a segunda inclinada
+                g1.SpinAxis = Quaternion.Euler(20f, 0f, 0f) * Vector3.down;
+                g2.SpinAxis = Quaternion.Euler(0f, 0f, 70f) * Vector3.down;
+                GalaxyBuilder.Add(g1, b);
+                GalaxyBuilder.Add(g2, b);
+            }
+            return b.Build(softening, gas);
+        }
+
+        /// <summary>Passo de tempo: o máximo, ou menos se o gás pedir (condição de Courant, com margem).</summary>
+        public static float ChooseDt(NBodySim sim)
+        {
+            if (sim == null || sim.NGas == 0) return Dt;
+            return Mathf.Clamp(sim.CourantDt * 0.8f, DtMin, Dt);
+        }
         /// <summary>Escala e posição iniciais do universo (metros por mil anos-luz).</summary>
         void ResetView()
         {
-            float scale = _scenario == Scenario.Isolated ? 0.01f : 0.004f;
+            float scale = _scenario == Scenario.Isolated ? 0.01f : _scenario == Scenario.Primordial ? 0.006f : 0.004f;
             _universe.localScale = Vector3.one * scale;
             _universe.rotation = Quaternion.identity;
             if (_vr)
@@ -245,7 +269,7 @@ namespace Gravity
             else
             {
                 _universe.position = Vector3.zero;
-                _camDist = _scenario == Scenario.Isolated ? 1.3f : 1.7f;
+                _camDist = _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : 1.7f;
                 _yaw = 0f; _pitch = 25f;
             }
         }
@@ -269,7 +293,7 @@ namespace Gravity
             else HandleDesktop();
 
             AdvanceSimulation(Time.unscaledDeltaTime);
-            _particles.Apply();
+            UpdateLayer();
             _boundary.gameObject.SetActive(_showBoundary);
             PlacePanel();
             DrawPanel();
@@ -288,15 +312,16 @@ namespace Gravity
             // quantos passos a GPU pode dar neste quadro (pode ser menos de um: um passo a cada alguns quadros)
             _stepCredit = Mathf.Min(_stepCredit + _stepBudget, Mathf.Max(1f, _stepBudget));
             _debt += Speeds[_speedIndex] * frameDt;
-            int want = Mathf.FloorToInt(_debt / Dt);
+            _dt = ChooseDt(_sim);
+            int want = Mathf.FloorToInt(_debt / _dt);
             int n = Mathf.Min(want, Mathf.FloorToInt(_stepCredit));
             if (n > 0)
             {
-                _sim.Step(Dt, n);
-                _debt -= n * Dt;
+                _sim.Step(_dt, n);
+                _debt -= n * _dt;
                 _stepCredit -= n;
             }
-            _debt = Mathf.Min(_debt, Dt * Mathf.Max(1f, _stepBudget));   // o que a GPU não alcança é descartado
+            _debt = Mathf.Min(_debt, _dt * Mathf.Max(1f, _stepBudget));   // o que a GPU não alcança é descartado
             _lastSteps = n;
 
             // ajuste do orçamento pelo tempo de quadro (VR: o óculos manda; monitor: limite de 90 quadros)
@@ -305,7 +330,14 @@ namespace Gravity
             if (_frameMsAvg > targetMs * 1.25f) _stepBudget = Mathf.Max(0.05f, _stepBudget * 0.97f);
             else if (limited && _frameMsAvg < targetMs * 1.05f) _stepBudget = Mathf.Min(64f, _stepBudget * 1.01f + 0.002f);
 
-            _effSpeed = Mathf.Lerp(_effSpeed, n * Dt / frameDt, 0.05f);
+            _effSpeed = Mathf.Lerp(_effSpeed, n * _dt / frameDt, 0.05f);
+        }
+
+        /// <summary>Recalcula a camada escolhida (valores por corpo na GPU) e passa as faixas ao desenho.</summary>
+        void UpdateLayer()
+        {
+            if (_sim != null && _layers != null && _particles.Layer != Layer.Normal) _layers.Compute(_sim, _particles.Layer, 2f);
+            _particles.Apply();
         }
 
         float RefreshRate()

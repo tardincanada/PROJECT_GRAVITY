@@ -1,0 +1,82 @@
+// Camadas de visualização: calcula um valor por corpo (densidade, velocidade ou temperatura) para colorir o desenho.
+// Densidades: massa depositada numa grade com hash (células de _Cell kly), média nas 27 células em volta do corpo.
+// Canal 0 = matéria visível (estrelas + gás), canal 1 = matéria escura. Massas em ponto fixo (uint) para somar com atômicos.
+
+#pragma kernel GridClear
+#pragma kernel GridDeposit
+#pragma kernel Evaluate
+
+#define THREADS 256
+
+RWStructuredBuffer<float4> _Pos;
+RWStructuredBuffer<float4> _Vel;
+RWStructuredBuffer<float4> _GasState;
+RWStructuredBuffer<uint> _Grid;
+RWStructuredBuffer<float> _Value;
+
+uint _N;
+uint _NGas;
+uint _TableSize;     // potência de 2
+float _Cell;
+float _MassScale;    // unidades de ponto fixo por unidade de massa
+int _Layer;          // 1 visível, 2 escura, 3 total, 4 velocidade, 5 temperatura
+float _UToK;
+float _KmPerUnit;
+
+int3 CellOf(float3 p) { return (int3)floor(p / _Cell); }
+
+uint HashCell(int3 c)
+{
+    uint h = ((uint)c.x * 73856093u) ^ ((uint)c.y * 19349663u) ^ ((uint)c.z * 83492791u);
+    return h & (_TableSize - 1);
+}
+
+[numthreads(THREADS, 1, 1)]
+void GridClear(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < _TableSize * 2) _Grid[id.x] = 0;
+}
+
+[numthreads(THREADS, 1, 1)]
+void GridDeposit(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _N) return;
+    float4 v = _Vel[i];
+    if (v.w < 0) return;
+    float4 p = _Pos[i];
+    uint ch = floor(v.w) < 0.5 ? 1 : 0;
+    uint key = HashCell(CellOf(p.xyz));
+    InterlockedAdd(_Grid[key * 2 + ch], (uint)(p.w * _MassScale + 0.5));
+}
+
+[numthreads(THREADS, 1, 1)]
+void Evaluate(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _N) return;
+    float4 v = _Vel[i];
+    float value = -1;
+    if (v.w >= 0)
+    {
+        if (_Layer <= 3)
+        {
+            int3 c0 = CellOf(_Pos[i].xyz);
+            float vis = 0, dark = 0;
+            for (int dz = -1; dz <= 1; dz++)
+            for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                uint key = HashCell(c0 + int3(dx, dy, dz));
+                vis += _Grid[key * 2];
+                dark += _Grid[key * 2 + 1];
+            }
+            float m = _Layer == 1 ? vis : (_Layer == 2 ? dark : vis + dark);
+            // massa / volume, em massas solares por ano-luz cúbico (1 unidade = 10^10 Msol / 10^9 al³ = 10 Msol/al³)
+            value = m / _MassScale / (27.0 * _Cell * _Cell * _Cell) * 10.0;
+        }
+        else if (_Layer == 4) value = length(v.xyz) * _KmPerUnit;
+        else if (_Layer == 5) value = (i < _NGas && floor(v.w) == 3) ? _GasState[i].x * _UToK : -1;
+    }
+    _Value[i] = value;
+}

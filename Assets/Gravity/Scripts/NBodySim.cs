@@ -1,39 +1,73 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Rendering;
 
 namespace Gravity
 {
+    /// <summary>Parâmetros do gás (SPH) de um cenário.</summary>
+    public struct GasParams
+    {
+        public float Cell;        // tamanho da célula da grade de vizinhos (kly)
+        public float HMin, HMax;  // limites do raio de suavização h (kly); HMax ≤ MaxR × Cell / 2
+        public int MaxR;          // raio máximo da busca de vizinhos, em células
+        public bool Cooling;
+        public bool StarFormation;
+        public float TFloor;      // piso de temperatura (K)
+
+        public static GasParams Default(float cell) => new GasParams
+        {
+            Cell = cell, HMin = cell * 0.15f, HMax = cell * 1.5f, MaxR = 3, Cooling = true, StarFormation = true, TFloor = 1e4f,
+        };
+    }
+
     /// <summary>
-    /// Gravidade de N corpos na GPU (soma direta, NBody.compute). Guarda os buffers de posição/massa,
-    /// velocidade/tipo e aceleração; o desenho lê os mesmos buffers, sem cópia para a CPU.
+    /// Gravidade de N corpos na GPU (soma direta, NBody.compute) e gás por SPH (Gas.compute).
+    /// O gás ocupa os primeiros NGas corpos. O desenho lê os mesmos buffers, sem cópia para a CPU.
     /// </summary>
     public sealed class NBodySim : IDisposable
     {
         public const int Tile = 256;
+        public const float Gamma = 5f / 3f;
+        /// <summary>Temperatura (K) por unidade de u, gás ionizado (μ = 0,6).</summary>
+        public const float UToK = 4.3552e6f;
+        const float CoolLog = 26.2197f;
+        const int TableSize = 1 << 17;
+        const int ScanBlock = 1024;
 
         public readonly int Count;     // corpos nos buffers (múltiplo de 256)
         public readonly int Active;    // corpos de verdade
-        public ComputeBuffer Pos, Vel, Acc;
-        public float Softening;        // kly
+        public readonly int NGas;      // corpos de gás (os primeiros)
+        public ComputeBuffer Pos, Vel, Acc, GasState, GasAcc;
+        public float Softening;
+        public GasParams Gas;
         public double TimeMyr;
         public long Steps;
 
-        readonly ComputeShader _cs;
-        readonly int _kAcc, _kKD, _kK, _kPot;
+        /// <summary>Maior passo que o gás aguenta (condição de Courant), lido da GPU com alguns quadros de atraso.</summary>
+        public float CourantDt { get; private set; } = float.PositiveInfinity;
 
-        static readonly int IdPos = Shader.PropertyToID("_Pos"), IdVel = Shader.PropertyToID("_Vel"), IdAcc = Shader.PropertyToID("_Acc");
-        static readonly int IdN = Shader.PropertyToID("_N"), IdEps2 = Shader.PropertyToID("_Eps2"), IdG = Shader.PropertyToID("_G"), IdDt = Shader.PropertyToID("_Dt");
+        readonly ComputeShader _cs, _gas;
+        readonly int _kAcc, _kKD, _kK, _kPot;
+        readonly int _kClear, _kCount, _kScanB, _kScanS, _kScanA, _kScatter, _kDens, _kForce;
+        ComputeBuffer _cellCount, _blockSums, _local, _key, _sorted, _dtMin;
+        bool _readPending;
 
         public static bool Supported => SystemInfo.supportsComputeShaders;
 
-        public NBodySim(List<Vector4> pos, List<Vector4> vel, float softening)
+        public NBodySim(List<Vector4> pos, List<Vector4> vel, float softening, int nGas = 0, List<Vector4> gasState = null, GasParams gas = default)
         {
             _cs = Resources.Load<ComputeShader>("NBody");
-            if (_cs == null) throw new Exception("NBody.compute não encontrado em Resources");
+            _gas = Resources.Load<ComputeShader>("Gas");
+            if (_cs == null || _gas == null) throw new Exception("NBody.compute ou Gas.compute não encontrado em Resources");
             _kAcc = _cs.FindKernel("Accel"); _kKD = _cs.FindKernel("KickDrift"); _kK = _cs.FindKernel("Kick"); _kPot = _cs.FindKernel("Potential");
+            _kClear = _gas.FindKernel("HashClear"); _kCount = _gas.FindKernel("HashCount"); _kScanB = _gas.FindKernel("ScanBlocks");
+            _kScanS = _gas.FindKernel("ScanSums"); _kScanA = _gas.FindKernel("ScanAdd"); _kScatter = _gas.FindKernel("HashScatter");
+            _kDens = _gas.FindKernel("Density"); _kForce = _gas.FindKernel("Forces");
 
             Active = pos.Count;
+            NGas = nGas;
+            Gas = gas;
             Count = Math.Max(Tile, (Active + Tile - 1) / Tile * Tile);
             var p = new Vector4[Count];
             var v = new Vector4[Count];
@@ -45,20 +79,78 @@ namespace Gravity
             Acc = new ComputeBuffer(Count, 16);
             Softening = softening;
 
+            int ng = Math.Max(1, NGas);
+            GasState = new ComputeBuffer(ng, 16);
+            GasAcc = new ComputeBuffer(ng, 16);
+            GasAcc.SetData(new Vector4[ng]);
+            if (NGas > 0 && gasState != null) GasState.SetData(gasState, 0, 0, NGas);
+            else GasState.SetData(new Vector4[ng]);
+            _cellCount = new ComputeBuffer(TableSize, 4);
+            _blockSums = new ComputeBuffer(TableSize / ScanBlock, 4);
+            _local = new ComputeBuffer(ng, 4); _key = new ComputeBuffer(ng, 4); _sorted = new ComputeBuffer(ng, 4);
+            _dtMin = new ComputeBuffer(1, 4);
+
             foreach (int k in new[] { _kAcc, _kKD, _kK, _kPot })
             {
-                _cs.SetBuffer(k, IdPos, Pos); _cs.SetBuffer(k, IdVel, Vel); _cs.SetBuffer(k, IdAcc, Acc);
+                _cs.SetBuffer(k, "_Pos", Pos); _cs.SetBuffer(k, "_Vel", Vel); _cs.SetBuffer(k, "_Acc", Acc);
+                _cs.SetBuffer(k, "_GasState", GasState); _cs.SetBuffer(k, "_GasAcc", GasAcc);
+            }
+            foreach (int k in new[] { _kClear, _kCount, _kScanB, _kScanS, _kScanA, _kScatter, _kDens, _kForce })
+            {
+                _gas.SetBuffer(k, "_Pos", Pos); _gas.SetBuffer(k, "_Vel", Vel);
+                _gas.SetBuffer(k, "_GasState", GasState); _gas.SetBuffer(k, "_GasAcc", GasAcc);
+                _gas.SetBuffer(k, "_CellCount", _cellCount); _gas.SetBuffer(k, "_BlockSums", _blockSums);
+                _gas.SetBuffer(k, "_Local", _local); _gas.SetBuffer(k, "_Key", _key); _gas.SetBuffer(k, "_Sorted", _sorted);
+                _gas.SetBuffer(k, "_DtMin", _dtMin);
             }
             SetConstants(0f);
             _cs.Dispatch(_kAcc, Count / Tile, 1, 1);   // aceleração inicial para o primeiro meio passo
+            if (NGas > 0) { GasForces(); ReadCourantNow(); }
         }
 
         void SetConstants(float dt)
         {
-            _cs.SetInt(IdN, Count);
-            _cs.SetFloat(IdEps2, Softening * Softening);
-            _cs.SetFloat(IdG, Units.G);
-            _cs.SetFloat(IdDt, dt);
+            _cs.SetInt("_N", Count);
+            _cs.SetFloat("_Eps2", Softening * Softening);
+            _cs.SetFloat("_G", Units.G);
+            _cs.SetFloat("_Dt", dt);
+            _cs.SetInt("_NGas", NGas);
+            _cs.SetFloat("_UToK", UToK);
+            _cs.SetFloat("_UFloor", (Gas.TFloor > 0 ? Gas.TFloor : 1e4f) / UToK);
+            _cs.SetFloat("_CoolLog", CoolLog);
+            _cs.SetFloat("_Cooling", Gas.Cooling ? 1f : 0f);
+            _cs.SetFloat("_SFDensity", 9.5e-6f);   // ~0,1 átomo de hidrogênio por cm³
+            _cs.SetFloat("_SFTemp", 3e4f);
+            _cs.SetFloat("_SFEff", Gas.StarFormation ? 0.05f : 0f);
+            if (NGas > 0)
+            {
+                _gas.SetInt("_NGas", NGas);
+                _gas.SetInt("_TableSize", TableSize);
+                _gas.SetInt("_NumBlocks", TableSize / ScanBlock);
+                _gas.SetFloat("_Cell", Gas.Cell);
+                _gas.SetInt("_MaxR", Math.Max(1, Gas.MaxR));
+                _gas.SetFloat("_HMin", Gas.HMin);
+                _gas.SetFloat("_HMax", Gas.HMax);
+                _gas.SetFloat("_Eta", 1.2f);
+                _gas.SetFloat("_Gamma", Gamma);
+                _gas.SetFloat("_Alpha", 1f);
+                _gas.SetFloat("_Beta", 2f);
+                _gas.SetFloat("_Courant", 0.25f);
+            }
+        }
+
+        /// <summary>Vizinhos, densidade, pressão e viscosidade do gás (GasAcc).</summary>
+        void GasForces()
+        {
+            int g = (NGas + Tile - 1) / Tile;
+            _gas.Dispatch(_kClear, TableSize / Tile, 1, 1);
+            _gas.Dispatch(_kCount, g, 1, 1);
+            _gas.Dispatch(_kScanB, TableSize / ScanBlock, 1, 1);
+            _gas.Dispatch(_kScanS, 1, 1, 1);
+            _gas.Dispatch(_kScanA, TableSize / ScanBlock, 1, 1);
+            _gas.Dispatch(_kScatter, g, 1, 1);
+            _gas.Dispatch(_kDens, g, 1, 1);
+            _gas.Dispatch(_kForce, g, 1, 1);
         }
 
         /// <summary>Avança n passos de dt Myr (enfileirados na GPU; não espera terminar).</summary>
@@ -71,20 +163,45 @@ namespace Gravity
             {
                 _cs.Dispatch(_kKD, groups, 1, 1);
                 _cs.Dispatch(_kAcc, groups, 1, 1);
+                if (NGas > 0) GasForces();
+                _cs.SetInt("_Seed", (int)((Steps + i) & 0x7fffffff));
                 _cs.Dispatch(_kK, groups, 1, 1);
             }
             TimeMyr += dt * n;
             Steps += n;
+            RequestCourant();
         }
 
-        /// <summary>Energia cinética e potencial (lê da GPU; lento, só para testes).</summary>
-        public void Energy(out double kinetic, out double potential)
+        void RequestCourant()
+        {
+            if (NGas == 0 || _readPending || !SystemInfo.supportsAsyncGPUReadback) return;
+            _readPending = true;
+            AsyncGPUReadback.Request(_dtMin, r =>
+            {
+                _readPending = false;
+                if (r.hasError || _dtMin == null) return;
+                var d = r.GetData<float>();
+                if (d.Length > 0 && d[0] > 0 && d[0] < 1e29f) CourantDt = d[0];
+            });
+        }
+
+        /// <summary>Lê o passo de Courant agora (espera a GPU; só para testes).</summary>
+        public float ReadCourantNow()
+        {
+            if (NGas == 0) return float.PositiveInfinity;
+            var a = new float[1]; _dtMin.GetData(a);
+            if (a[0] > 0 && a[0] < 1e29f) CourantDt = a[0];
+            return CourantDt;
+        }
+
+        /// <summary>Energia cinética, potencial e térmica (lê da GPU; lento, só para testes).</summary>
+        public void Energy(out double kinetic, out double potential, out double thermal)
         {
             SetConstants(0f);
             _cs.Dispatch(_kPot, Count / Tile, 1, 1);
             var p = new Vector4[Count]; var v = new Vector4[Count]; var a = new Vector4[Count];
             Pos.GetData(p); Vel.GetData(v); Acc.GetData(a);
-            kinetic = 0; potential = 0;
+            kinetic = 0; potential = 0; thermal = 0;
             for (int i = 0; i < Count; i++)
             {
                 double m = p[i].w;
@@ -92,7 +209,14 @@ namespace Gravity
                 kinetic += 0.5 * m * ((double)v[i].x * v[i].x + (double)v[i].y * v[i].y + (double)v[i].z * v[i].z);
                 potential += 0.5 * m * a[i].w;
             }
+            if (NGas > 0)
+            {
+                var s = new Vector4[NGas]; GasState.GetData(s, 0, 0, NGas);
+                for (int i = 0; i < NGas; i++) thermal += p[i].w * s[i].x;
+            }
         }
+
+        public void Energy(out double kinetic, out double potential) => Energy(out kinetic, out potential, out _);
 
         public void Read(Vector4[] pos, Vector4[] vel)
         {
@@ -102,8 +226,9 @@ namespace Gravity
 
         public void Dispose()
         {
-            Pos?.Release(); Vel?.Release(); Acc?.Release();
-            Pos = Vel = Acc = null;
+            foreach (var b in new[] { Pos, Vel, Acc, GasState, GasAcc, _cellCount, _blockSums, _local, _key, _sorted, _dtMin }) b?.Release();
+            Pos = Vel = Acc = GasState = GasAcc = null;
+            _cellCount = _blockSums = _local = _key = _sorted = _dtMin = null;
         }
     }
 }

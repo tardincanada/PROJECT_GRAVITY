@@ -14,7 +14,7 @@ namespace Gravity
         Mesh _rayMesh;
         GameObject _rayGo;
 
-        const float PanelW = 100f, PanelH = 148f;
+        const float PanelW = 100f, PanelH = 158f;
 
         void BuildPanel()
         {
@@ -25,7 +25,11 @@ namespace Gravity
             var go = new GameObject("Painel");
             _panel = go.AddComponent<UiPanel>();
             _panel.Width = PanelW; _panel.Height = PanelH;
-            _panel.Init(font, _unlit);
+            var boxMat = new Material(Shader.Find("Gravity/Overlay")) { renderQueue = 4000 };
+            var textMat = new Material(Shader.Find("Gravity/Overlay")) { renderQueue = 4001 };
+            textMat.SetFloat("_IsText", 1f);
+            if (font != null) textMat.mainTexture = font.material.mainTexture;
+            _panel.Init(font, boxMat, textMat);
 
             _rayGo = new GameObject("Raio do controle");
             _rayMesh = new Mesh { name = "Raio" };
@@ -111,6 +115,9 @@ namespace Gravity
 
         // ---------- Conteúdo ----------
 
+        enum Tab { Simulation, Layers }
+        Tab _tab = Tab.Simulation;
+
         void DrawPanel()
         {
             if (!_panel.gameObject.activeSelf) return;
@@ -118,11 +125,12 @@ namespace Gravity
             p.Begin();
             p.Box(new Rect(0, 0, PanelW, PanelH), UiPanel.Bg, 0.1f);
             float x = 5f, w = PanelW - 10f, y = 4f;
+            float hw = (w - 2f) / 2f, tw = (w - 2 * 2f) / 3f;
 
             p.Text(new Rect(x, y, w, 8), "Project Gravity", 5.2f, UiPanel.Accent, TextAnchor.MiddleLeft);
             y += 10f;
 
-            // ---- tempo ----
+            // ---- tempo (sempre visível) ----
             p.Text(new Rect(x, y, w, 5), Loc.T("Tempo decorrido", "Elapsed time"), 3f, UiPanel.TextDim);
             y += 5.5f;
             p.Text(new Rect(x, y, w, 7), _sim != null ? Loc.Time(_sim.TimeMyr) : "-", 4.6f, UiPanel.TextCol);
@@ -139,23 +147,54 @@ namespace Gravity
             if (p.Button(new Rect(x + 2 * (bw + 2f), y, bw, 9), "+", false, 5f)) _speedIndex = Mathf.Min(Speeds.Length - 1, _speedIndex + 1);
             if (p.Button(new Rect(x + 3 * (bw + 2f), y, bw, 9), Loc.T("Normal", "Normal"), !_paused && _speedIndex == NormalSpeed, 3f))
             { _speedIndex = NormalSpeed; _paused = false; }
-            y += 13f;
+            y += 12f;
 
-            // ---- cenário ----
+            // ---- abas ----
+            if (p.Button(new Rect(x, y, hw, 8), Loc.T("Simulação", "Simulation"), _tab == Tab.Simulation, 3f)) _tab = Tab.Simulation;
+            if (p.Button(new Rect(x + hw + 2f, y, hw, 8), Loc.T("Camadas", "Layers"), _tab == Tab.Layers, 3f)) _tab = Tab.Layers;
+            y += 9f;
+            p.Box(new Rect(x, y, w, 0.4f), UiPanel.ButtonOn, 0f);
+            y += 3f;
+
+            if (_tab == Tab.Simulation) y = DrawSimulationTab(p, x, w, y, hw, tw);
+            else y = DrawLayersTab(p, x, w, y, hw, tw);
+
+            // ---- situação ----
+            y = PanelH - 14f;
+            string status;
+            if (_error != null) status = _error;
+            else if (_sim == null) status = "";
+            else
+            {
+                status = Loc.F(Loc.T("{0} corpos · {1:0.##} passos por quadro", "{0} bodies · {1:0.##} steps per frame"), Loc.Count(_sim.Active), _stepBudget);
+                if (_sim.NGas > 0) status += Loc.F(Loc.T(" · passo {0:0.###} Ma", " · step {0:0.###} Myr"), _dt);
+            }
+            p.Text(new Rect(x, y, w, 5), status, 2.5f, _error != null ? new Color(1f, 0.5f, 0.4f) : UiPanel.TextDim);
+            y += 5f;
+            string hint = _vr
+                ? Loc.T("Grip: segurar o universo · dois grips: zoom", "Grip: hold the universe · both grips: zoom")
+                : Loc.T("Arraste: girar · roda: zoom · espaço: pausar", "Drag: rotate · wheel: zoom · space: pause");
+            p.Text(new Rect(x, y, w, 5), hint, 2.4f, UiPanel.TextDim);
+            p.End();
+        }
+
+        float DrawSimulationTab(UiPanel p, float x, float w, float y, float hw, float tw)
+        {
             p.Text(new Rect(x, y, w, 5), Loc.T("Cenário", "Scenario"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            float hw = (w - 2f) / 2f;
-            if (p.Button(new Rect(x, y, hw, 9), Loc.T("Galáxia isolada", "Single galaxy"), _scenario == Scenario.Isolated, 2.8f)) LoadScenario(Scenario.Isolated);
-            if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Colisão", "Collision"), _scenario == Scenario.Collision, 2.8f)) LoadScenario(Scenario.Collision);
+            if (p.Button(new Rect(x, y, tw, 9), Loc.T("Galáxia", "Galaxy"), _scenario == Scenario.Isolated, 2.7f)) LoadScenario(Scenario.Isolated);
+            if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("Colisão", "Collision"), _scenario == Scenario.Collision, 2.7f)) LoadScenario(Scenario.Collision);
+            if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Gás primordial", "Primordial gas"), _scenario == Scenario.Primordial, 2.4f)) LoadScenario(Scenario.Primordial);
             y += 11f;
             if (p.Button(new Rect(x, y, hw, 9), Loc.T("Recomeçar", "Restart"), false, 2.8f)) LoadScenario(_scenario);
             if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Centralizar", "Recenter"), false, 2.8f)) ResetView();
-            y += 13f;
+            y += 11f;
+            if (_scenario == Scenario.Primordial)
+                p.Text(new Rect(x, y, w, 4.5f), Loc.T("Hidrogênio 75%, hélio 25%, lítio em traços", "Hydrogen 75%, helium 25%, traces of lithium"), 2.5f, UiPanel.TextDim);
+            y += 6f;
 
-            // ---- precisão ----
             p.Text(new Rect(x, y, w, 5), Loc.T("Precisão (corpos simulados)", "Precision (simulated bodies)"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            float tw = (w - 2 * 2f) / 3f;
             for (int i = 0; i < PrecisionBodies.Length; i++)
             {
                 string label = Loc.F(Loc.T("{0} mil", "{0}k"), PrecisionBodies[i] / 1024);
@@ -165,32 +204,71 @@ namespace Gravity
                     LoadScenario(_scenario);
                 }
             }
-            y += 13f;
+            y += 12f;
 
-            // ---- visualização ----
             p.Text(new Rect(x, y, w, 5), Loc.T("Mostrar", "Show"), 3f, UiPanel.TextDim);
             y += 5.5f;
             if (p.Button(new Rect(x, y, hw, 9), Loc.T("Matéria escura", "Dark matter"), _particles.ShowDark, 2.8f)) _particles.ShowDark = !_particles.ShowDark;
             if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Limite 1 Mly", "1 Mly boundary"), _showBoundary, 2.8f)) _showBoundary = !_showBoundary;
-            y += 13f;
+            y += 12f;
 
-            // ---- idioma ----
             if (p.Button(new Rect(x, y, hw, 8), "Português", Loc.Lang == Loc.Pt, 2.8f)) Loc.Lang = Loc.Pt;
             if (p.Button(new Rect(x + hw + 2f, y, hw, 8), "English", Loc.Lang == Loc.En, 2.8f)) Loc.Lang = Loc.En;
-            y += 11f;
+            return y + 10f;
+        }
 
-            // ---- situação ----
-            string status;
-            if (_error != null) status = _error;
-            else if (_sim == null) status = "";
-            else status = Loc.F(Loc.T("{0} corpos · {1:0.##} passos por quadro", "{0} bodies · {1:0.##} steps per frame"), Loc.Count(_sim.Active), _stepBudget);
-            p.Text(new Rect(x, y, w, 5), status, 2.5f, _error != null ? new Color(1f, 0.5f, 0.4f) : UiPanel.TextDim);
+        float DrawLayersTab(UiPanel p, float x, float w, float y, float hw, float tw)
+        {
+            p.Text(new Rect(x, y, w, 5), Loc.T("O que a cor mostra", "What the color shows"), 3f, UiPanel.TextDim);
+            y += 5.5f;
+            for (int i = 0; i < 6; i++)
+            {
+                var l = (Layer)i;
+                var r = new Rect(x + (i % 3) * (tw + 2f), y + (i / 3) * 11f, tw, 9);
+                if (p.Button(r, LayerField.Name(l), _particles.Layer == l, 2.5f)) _particles.Layer = l;
+            }
+            y += 23f;
+
+            p.Text(new Rect(x, y, w, 5), Loc.T("Escala", "Scale"), 3f, UiPanel.TextDim);
+            y += 5.5f;
+            if (p.Button(new Rect(x, y, hw, 8), Loc.T("Linear", "Linear"), !_particles.LogScale, 2.8f)) _particles.LogScale = false;
+            if (p.Button(new Rect(x + hw + 2f, y, hw, 8), Loc.T("Logarítmica", "Logarithmic"), _particles.LogScale, 2.8f)) _particles.LogScale = true;
+            y += 12f;
+
+            var layer = _particles.Layer;
+            if (layer == Layer.Normal)
+            {
+                p.Text(new Rect(x, y, w, 4.5f), Loc.T("Estrelas: azul jovem, amarelo velho", "Stars: blue young, yellow old"), 2.5f, UiPanel.TextDim);
+                y += 5f;
+                p.Text(new Rect(x, y, w, 4.5f), Loc.T("Gás: azul frio, rosa morno, laranja quente", "Gas: blue cold, pink warm, orange hot"), 2.5f, UiPanel.TextDim);
+                return y + 6f;
+            }
+            // legenda: barra de cores com os extremos e a unidade
+            p.Gradient(new Rect(x, y, w, 4f), LayerField.Ramp);
             y += 5f;
-            string hint = _vr
-                ? Loc.T("Grip: segurar o universo · dois grips: zoom", "Grip: hold the universe · both grips: zoom")
-                : Loc.T("Arraste: girar · roda: zoom · espaço: pausar", "Drag: rotate · wheel: zoom · space: pause");
-            p.Text(new Rect(x, y, w, 5), hint, 2.4f, UiPanel.TextDim);
-            p.End();
+            var range = LayerField.RangeFor(layer, _particles.LogScale);
+            p.Text(new Rect(x, y, w * 0.5f, 4.5f), FormatValue(range.Min, _particles.LogScale), 2.5f, UiPanel.TextCol, TextAnchor.MiddleLeft);
+            p.Text(new Rect(x + w * 0.5f, y, w * 0.5f, 4.5f), FormatValue(range.Max, _particles.LogScale), 2.5f, UiPanel.TextCol, TextAnchor.MiddleRight);
+            y += 5f;
+            p.Text(new Rect(x, y, w, 4.5f), LayerField.Unit(layer), 2.5f, UiPanel.TextDim);
+            y += 5f;
+            if (layer == Layer.Temperature)
+                p.Text(new Rect(x, y, w, 4.5f), Loc.T("Só o gás tem temperatura", "Only gas has a temperature"), 2.4f, UiPanel.TextDim);
+            else if (layer == Layer.Speed)
+                p.Text(new Rect(x, y, w, 4.5f), Loc.T("Em relação ao centro da simulação", "Relative to the simulation center"), 2.4f, UiPanel.TextDim);
+            return y + 6f;
+        }
+
+        static string FormatValue(float v, bool log)
+        {
+            if (v == 0f) return "0";
+            if (log || v < 0.001f || v >= 1e5f)
+            {
+                int e = Mathf.RoundToInt(Mathf.Log10(v));
+                if (Mathf.Abs(v - Mathf.Pow(10f, e)) < 1e-3f * v) return "10^" + e;
+                return v.ToString("0.#e+0", Loc.Culture);
+            }
+            return v < 1f ? v.ToString("0.####", Loc.Culture) : Loc.F("{0:N0}", v);
         }
     }
 }

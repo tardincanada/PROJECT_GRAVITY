@@ -37,10 +37,12 @@ namespace Gravity
         readonly List<string> _textCache = new List<string>();
         int _textUsed;
         Font _font;
+        Material _textMat;   // opcional: material próprio para os textos (ex.: desenhar por cima de tudo)
 
-        public void Init(Font font, Material quadMat)
+        public void Init(Font font, Material quadMat, Material textMat = null)
         {
             _font = font;
+            _textMat = textMat;
             _mesh = new Mesh { name = "Painel" };
             _mesh.MarkDynamic();
             gameObject.AddComponent<MeshFilter>().sharedMesh = _mesh;
@@ -76,6 +78,8 @@ namespace Gravity
             _mesh.SetColors(_c);
             _mesh.SetTriangles(_t, 0);
             _mesh.bounds = new Bounds(Vector3.zero, new Vector3(Width, Height, 10f));
+            // a fonte dinâmica pode trocar de textura ao ganhar letras novas
+            if (_textMat != null && _font != null && _textMat.mainTexture != _font.material.mainTexture) _textMat.mainTexture = _font.material.mainTexture;
             for (int i = _textUsed; i < _texts.Count; i++)
                 if (_texts[i].gameObject.activeSelf) _texts[i].gameObject.SetActive(false);
         }
@@ -139,7 +143,8 @@ namespace Gravity
                 tm.font = _font;
                 tm.fontSize = FontSize;
                 tm.richText = false;
-                if (_font != null) go.GetComponent<MeshRenderer>().sharedMaterial = _font.material;
+                if (_textMat != null) go.GetComponent<MeshRenderer>().sharedMaterial = _textMat;
+                else if (_font != null) go.GetComponent<MeshRenderer>().sharedMaterial = _font.material;
                 _texts.Add(tm);
                 _textCache.Add(null);
             }

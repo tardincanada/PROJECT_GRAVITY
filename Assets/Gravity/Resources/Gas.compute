@@ -1,0 +1,246 @@
+// Gás por SPH (hidrodinâmica de partículas suavizadas) na GPU.
+// O gás ocupa os primeiros _NGas corpos dos buffers de posição/velocidade.
+// Vizinhos: grade com hash (células de _Cell kly), ordenada por contagem (contar, soma prefixada, espalhar).
+// Um vizinho só é contado quando se visita a célula verdadeira dele (o hash pode juntar duas células da vizinhança).
+// GasState = (u energia interna específica, densidade, h, h do próximo passo); GasAcc = (aceleração da pressão xyz, du/dt).
+// Unidades: kly, Myr, 10^10 Msol; u em kly²/Myr².
+
+#pragma kernel HashClear
+#pragma kernel HashCount
+#pragma kernel ScanBlocks
+#pragma kernel ScanSums
+#pragma kernel ScanAdd
+#pragma kernel HashScatter
+#pragma kernel Density
+#pragma kernel Forces
+
+#define BLOCK 1024
+#define THREADS 256
+
+RWStructuredBuffer<float4> _Pos;
+RWStructuredBuffer<float4> _Vel;
+RWStructuredBuffer<float4> _GasState;
+RWStructuredBuffer<float4> _GasAcc;
+RWStructuredBuffer<uint> _CellCount;    // por célula (hash): quantos corpos; depois da soma prefixada, o início
+RWStructuredBuffer<uint> _BlockSums;
+RWStructuredBuffer<uint> _Local;        // por corpo: posição dentro da célula
+RWStructuredBuffer<uint> _Key;          // por corpo: célula (hash)
+RWStructuredBuffer<uint> _Sorted;       // índices dos corpos ordenados por célula
+RWStructuredBuffer<uint> _DtMin;        // menor passo permitido (bits de float positivo: comparáveis como uint)
+
+uint _NGas;
+uint _TableSize;     // potência de 2, múltiplo de BLOCK
+uint _NumBlocks;     // _TableSize / BLOCK (≤ BLOCK)
+float _Cell;
+int _MaxR;           // raio máximo da busca, em células
+float _HMin, _HMax, _Eta;
+float _Gamma;
+float _Alpha, _Beta;
+float _Courant;
+
+groupshared uint shScan[BLOCK];
+
+// gás que virou estrela continua no começo do buffer, mas sai do SPH (tipo 3 = gás)
+bool IsGas(uint i) { float t = floor(_Vel[i].w); return t > 2.5 && t < 3.5; }
+
+int3 CellOf(float3 p) { return (int3)floor(p / _Cell); }
+
+uint HashCell(int3 c)
+{
+    uint h = ((uint)c.x * 73856093u) ^ ((uint)c.y * 19349663u) ^ ((uint)c.z * 83492791u);
+    return h & (_TableSize - 1);
+}
+
+[numthreads(THREADS, 1, 1)]
+void HashClear(uint3 id : SV_DispatchThreadID)
+{
+    if (id.x < _TableSize) _CellCount[id.x] = 0;
+    if (id.x == 0) _DtMin[0] = asuint(1e30f);
+}
+
+[numthreads(THREADS, 1, 1)]
+void HashCount(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _NGas) return;
+    float4 s = _GasState[i];
+    s.z = s.w;                    // h escolhido no passo anterior
+    _GasState[i] = s;
+    // estrelas novas vão todas para a última célula da tabela (os laços as pulam pelo tipo)
+    uint key = IsGas(i) ? HashCell(CellOf(_Pos[i].xyz)) : _TableSize - 1;
+    uint old;
+    InterlockedAdd(_CellCount[key], 1, old);
+    _Local[i] = old;
+    _Key[i] = key;
+}
+
+// soma prefixada exclusiva em blocos de 1024 (Hillis-Steele em memória compartilhada)
+[numthreads(BLOCK, 1, 1)]
+void ScanBlocks(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    uint idx = gid.x * BLOCK + gi;
+    uint v = _CellCount[idx];
+    shScan[gi] = v;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint off = 1; off < BLOCK; off <<= 1)
+    {
+        uint add = gi >= off ? shScan[gi - off] : 0;
+        GroupMemoryBarrierWithGroupSync();
+        shScan[gi] += add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    _CellCount[idx] = shScan[gi] - v;
+    if (gi == BLOCK - 1) _BlockSums[gid.x] = shScan[gi];
+}
+
+[numthreads(BLOCK, 1, 1)]
+void ScanSums(uint gi : SV_GroupIndex)
+{
+    uint v = gi < _NumBlocks ? _BlockSums[gi] : 0;
+    shScan[gi] = v;
+    GroupMemoryBarrierWithGroupSync();
+    for (uint off = 1; off < BLOCK; off <<= 1)
+    {
+        uint add = gi >= off ? shScan[gi - off] : 0;
+        GroupMemoryBarrierWithGroupSync();
+        shScan[gi] += add;
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if (gi < _NumBlocks) _BlockSums[gi] = shScan[gi] - v;
+}
+
+[numthreads(BLOCK, 1, 1)]
+void ScanAdd(uint3 gid : SV_GroupID, uint gi : SV_GroupIndex)
+{
+    _CellCount[gid.x * BLOCK + gi] += _BlockSums[gid.x];
+}
+
+[numthreads(THREADS, 1, 1)]
+void HashScatter(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _NGas) return;
+    _Sorted[_CellCount[_Key[i]] + _Local[i]] = i;
+}
+
+// ---------- núcleo (spline cúbica, suporte 2h) ----------
+
+float W(float r, float h)
+{
+    float q = r / h;
+    float s = 1.0 / (3.14159265 * h * h * h);
+    if (q < 1) return s * (1 - 1.5 * q * q + 0.75 * q * q * q);
+    if (q < 2) { float t = 2 - q; return s * 0.25 * t * t * t; }
+    return 0;
+}
+
+float dWdr(float r, float h)
+{
+    float q = r / h;
+    float s = 1.0 / (3.14159265 * h * h * h * h);
+    if (q < 1) return s * (-3 * q + 2.25 * q * q);
+    if (q < 2) { float t = 2 - q; return -s * 0.75 * t * t; }
+    return 0;
+}
+
+uint CellRange(uint key, out uint start)
+{
+    start = _CellCount[key];
+    uint next = key + 1 < _TableSize ? _CellCount[key + 1] : _NGas;
+    return next - start;
+}
+
+[numthreads(THREADS, 1, 1)]
+void Density(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _NGas || !IsGas(i)) return;
+    float3 p = _Pos[i].xyz;
+    float4 s = _GasState[i];
+    float h = s.z;
+    int R = min(_MaxR, (int)ceil(2 * h / _Cell));
+    int3 c0 = CellOf(p);
+    float rho = 0;
+    for (int dz = -R; dz <= R; dz++)
+    for (int dy = -R; dy <= R; dy++)
+    for (int dx = -R; dx <= R; dx++)
+    {
+        int3 cc = c0 + int3(dx, dy, dz);
+        uint start;
+        uint n = CellRange(HashCell(cc), start);
+        for (uint k = 0; k < n; k++)
+        {
+            uint j = _Sorted[start + k];
+            if (!IsGas(j)) continue;
+            float4 q = _Pos[j];
+            if (any(CellOf(q.xyz) != cc)) continue;
+            float r = length(q.xyz - p);
+            if (r < 2 * h) rho += q.w * W(r, h);
+        }
+    }
+    rho = max(rho, 1e-12);
+    s.y = rho;
+    // h do próximo passo: ~50 vizinhos, mudando no máximo 25% por passo
+    float hNew = _Eta * pow(_Pos[i].w / rho, 1.0 / 3.0);
+    hNew = clamp(hNew, h * 0.8, h * 1.25);
+    s.w = clamp(hNew, _HMin, _HMax);
+    _GasState[i] = s;
+}
+
+[numthreads(THREADS, 1, 1)]
+void Forces(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _NGas) return;
+    if (!IsGas(i)) { _GasAcc[i] = 0; return; }
+    float3 p = _Pos[i].xyz;
+    float3 v = _Vel[i].xyz;
+    float4 si = _GasState[i];
+    float hi = si.z, rhoi = si.y;
+    float Pi = (_Gamma - 1) * rhoi * max(si.x, 0);
+    float ci = sqrt(_Gamma * (_Gamma - 1) * max(si.x, 0));
+    float Ai = Pi / (rhoi * rhoi);
+    int R = min(_MaxR, (int)ceil(2 * 1.25 * hi / _Cell));
+    int3 c0 = CellOf(p);
+    float3 a = 0;
+    float du = 0;
+    float vsigMax = 2 * ci;
+    for (int dz = -R; dz <= R; dz++)
+    for (int dy = -R; dy <= R; dy++)
+    for (int dx = -R; dx <= R; dx++)
+    {
+        int3 cc = c0 + int3(dx, dy, dz);
+        uint start;
+        uint n = CellRange(HashCell(cc), start);
+        for (uint k = 0; k < n; k++)
+        {
+            uint j = _Sorted[start + k];
+            if (j == i || !IsGas(j)) continue;
+            float4 q = _Pos[j];
+            if (any(CellOf(q.xyz) != cc)) continue;
+            float3 d = p - q.xyz;
+            float r = length(d);
+            float4 sj = _GasState[j];
+            float hij = 0.5 * (hi + sj.z);
+            if (r >= 2 * hij || r < 1e-9) continue;
+            float rhoj = sj.y;
+            float Pj = (_Gamma - 1) * rhoj * max(sj.x, 0);
+            float cj = sqrt(_Gamma * (_Gamma - 1) * max(sj.x, 0));
+            float3 dv = v - _Vel[j].xyz;
+            float vr = dot(dv, d);
+            float visc = 0;
+            if (vr < 0)
+            {
+                float mu = hij * vr / (r * r + 0.01 * hij * hij);
+                visc = (-_Alpha * 0.5 * (ci + cj) * mu + _Beta * mu * mu) / (0.5 * (rhoi + rhoj));
+                vsigMax = max(vsigMax, ci + cj - 3 * vr / r);
+            }
+            float3 gradW = dWdr(r, hij) * (d / r);
+            a -= q.w * (Ai + Pj / (rhoj * rhoj) + visc) * gradW;
+            du += q.w * (Ai + 0.5 * visc) * dot(dv, gradW);
+        }
+    }
+    _GasAcc[i] = float4(a, du);
+    float dt = _Courant * hi / max(vsigMax, 1e-4);
+    InterlockedMin(_DtMin[0], asuint(dt));
+}
