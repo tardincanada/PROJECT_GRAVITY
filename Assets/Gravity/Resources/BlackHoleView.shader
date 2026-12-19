@@ -26,6 +26,7 @@ Shader "Gravity/BlackHole"
             float _DiskOn;
             float _Time0;              // tempo para a turbulência do disco girar
             float _Exposure;
+            int _Band;                 // 0 rádio, 1 infravermelho, 2 visível, 3 ultravioleta, 4 raios X
 
             struct appdata { float4 vertex : POSITION; UNITY_VERTEX_INPUT_INSTANCE_ID };
             struct v2f { float4 pos : SV_POSITION; float3 world : TEXCOORD0; UNITY_VERTEX_OUTPUT_STEREO };
@@ -148,6 +149,12 @@ Shader "Gravity/BlackHole"
                             float turb = 0.65 + 0.35 * sin(ang * 7.0 + rq * 1.7) * sin(ang * 3.0 - rq * 0.9);
                             float I = pow(prof / 0.49, 4.0) * pow(g, 4.0) * turb * 2.5;
                             col = Blackbody(Te * g) * I;
+                            // outras faixas (cores falsas): a parte quente de dentro domina nos raios X e no UV; a fria de fora no IV
+                            float tr = Te * g / 5500.0;
+                            if (_Band == 4) col = float3(0.55, 0.7, 1.0) * I * pow(tr, 6.0) * 2.0;
+                            else if (_Band == 3) col = float3(0.6, 0.6, 1.0) * I * pow(tr, 3.0);
+                            else if (_Band == 1) col = float3(1.0, 0.45, 0.25) * I * pow(max(tr, 0.05), -1.5) * 0.4;
+                            else if (_Band == 0) col = float3(0.3, 1.0, 0.8) * I * 0.05;
                             hitDisk = true;
                             break;
                         }
@@ -159,7 +166,7 @@ Shader "Gravity/BlackHole"
                 {
                     // direção de saída: a do último ponto (quase radial longe do buraco)
                     float3 outDir = normalize(cos(phi) * e1 + sin(phi) * e2);
-                    col = Stars(outDir);
+                    col = Stars(outDir) * (_Band == 4 || _Band == 0 ? 0.0 : (_Band == 1 ? 1.5 : (_Band == 3 ? 0.5 : 1.0)));
                 }
                 col *= _Exposure;
                 col = col / (1.0 + col);   // tom suave: o centro do disco não satura em branco puro

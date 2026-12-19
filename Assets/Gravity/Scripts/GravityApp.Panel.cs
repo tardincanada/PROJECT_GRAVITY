@@ -15,7 +15,7 @@ namespace Gravity
         GameObject _rayGo;
         Transform _cursor;   // ponto onde o raio toca o painel (VR)
 
-        const float PanelW = 100f, PanelH = 196f;
+        const float PanelW = 100f, PanelH = 210f;
 
         void BuildPanel()
         {
@@ -68,7 +68,7 @@ namespace Gravity
                 var pos = hp + hq * new Vector3(0f, 0.06f, 0.02f) + Vector3.up * 0.13f;
                 var look = pos - head;
                 _panel.transform.SetPositionAndRotation(pos, Quaternion.LookRotation(look.sqrMagnitude > 1e-4f ? look.normalized : Vector3.forward, Vector3.up));
-                _panel.transform.localScale = Vector3.one * 0.0021f;   // 100 unidades = 21 cm de largura
+                _panel.transform.localScale = Vector3.one * 0.0019f;   // 100 unidades = 19 cm de largura
             }
             else
             {
@@ -277,6 +277,7 @@ namespace Gravity
             }
             y += 34f;
 
+            y = DrawBandRow(p, x, w, y);
             p.Text(new Rect(x, y, w, 5), Loc.T("Desenho", "Rendering"), 3f, UiPanel.TextDim);
             y += 5.5f;
             if (p.Button(new Rect(x, y, hw, 8), Loc.T("Partículas", "Particles"), !_voxelView, 2.8f)) _voxelView = false;
@@ -340,6 +341,7 @@ namespace Gravity
             if (p.Button(new Rect(x + qw * 2 + 4f, y, qw, 8), "-", false, 4f)) _bhView.Exposure /= 1.5f;
             if (p.Button(new Rect(x + qw * 3 + 6f, y, qw, 8), "+", false, 4f)) _bhView.Exposure *= 1.5f;
             y += 10f;
+            y = DrawBandRow(p, x, w, y);
             float dist = _universe.InverseTransformPoint(_cam.transform.position).magnitude;
             p.Text(new Rect(x, y, w, 4.5f), Loc.F(Loc.T("Você está a {0:0.0} M do centro (horizonte: 2 M)", "You are {0:0.0} M from the center (horizon: 2 M)"), dist), 2.5f, UiPanel.Accent);
             y += 5f;
@@ -356,6 +358,28 @@ namespace Gravity
             if (p.Button(new Rect(x, y, hw, 8), "Português", Loc.Lang == Loc.Pt, 2.8f)) Loc.Lang = Loc.Pt;
             if (p.Button(new Rect(x + hw + 2f, y, hw, 8), "English", Loc.Lang == Loc.En, 2.8f)) Loc.Lang = Loc.En;
             return y + 10f;
+        }
+
+        /// <summary>Faixa do espectro (rádio, infravermelho, visível, ultravioleta, raios X), com uma linha explicando o que aparece.</summary>
+        float DrawBandRow(UiPanel p, float x, float w, float y)
+        {
+            p.Text(new Rect(x, y, w, 5), Loc.T("Faixa do espectro", "Spectral band"), 3f, UiPanel.TextDim);
+            y += 5.5f;
+            string[] names = { Loc.T("Rádio", "Radio"), Loc.T("IV", "IR"), Loc.T("Visível", "Visible"), "UV", Loc.T("Raios X", "X-rays") };
+            float bw = (w - 4 * 1.5f) / 5f;
+            for (int i = 0; i < 5; i++)
+                if (p.Button(new Rect(x + i * (bw + 1.5f), y, bw, 8), names[i], _particles.Band == i, 2.3f)) { _particles.Band = i; _bhView.Band = i; }
+            y += 9.5f;
+            string[] what =
+            {
+                Loc.T("Hidrogênio neutro frio (21 cm); estrelas somem", "Cold neutral hydrogen (21 cm); stars vanish"),
+                Loc.T("Estrelas velhas e poeira morna; a poeira quase não tapa", "Old stars and warm dust; dust barely blocks"),
+                Loc.T("O que o olho veria", "What the eye would see"),
+                Loc.T("Estrelas jovens e quentes; a poeira tapa mais", "Young hot stars; dust blocks more"),
+                Loc.T("Gás de milhões de graus e buracos negros comendo", "Million-degree gas and feeding black holes"),
+            };
+            p.Text(new Rect(x, y, w, 4.5f), what[Mathf.Clamp(_particles.Band, 0, 4)] + (_particles.Band != 2 ? Loc.T(" (cores falsas)", " (false colors)") : ""), 2.3f, UiPanel.Accent);
+            return y + 6f;
         }
 
         static string FormatSolarMass(float m)

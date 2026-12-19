@@ -40,6 +40,7 @@ Shader "Gravity/Particles"
             float _DustScale;
             float _DustKappa;
             float _DustOn;
+            int _Band;            // 0 rádio, 1 infravermelho, 2 visível, 3 ultravioleta, 4 raios X
 
             // profundidade óptica no visível entre o ponto a e o ponto b (espaço do objeto, kly)
             float DustTau(float3 a, float3 b)
@@ -166,11 +167,50 @@ Shader "Gravity/Particles"
                     // disco: mistura de estrelas jovens azuladas e velhas amareladas
                     col = rnd < 0.35 ? half3(0.55, 0.70, 1.0) : (rnd < 0.8 ? half3(0.95, 0.93, 0.88) : half3(1.0, 0.78, 0.55));
                 }
+                // faixas do espectro (cores falsas fora do visível): o que brilha em cada faixa e quanto a poeira tapa
+                float bandTau = 1.0;
+                if (_Layer == 0 && _Band != 2 && !dark)
+                {
+                    bool hotStar = young || (!gas && !bh && !globular && type < 1.5 && rnd < 0.35);
+                    float T = gas ? gs.x * _UToK : 0;
+                    float lt = log10(max(T, 1));
+                    float dens = gas ? clamp(gs.y / 1e-5, 0.1, 10.0) : 1.0;
+                    if (_Band == 0)
+                    {
+                        // rádio (21 cm): só o hidrogênio neutro frio; as estrelas somem; buraco negro engolindo gás solta jatos de rádio
+                        col = gas ? (T < 3e4 ? half3(0.3, 1.0, 0.8) * 1.5 : 0) : (bh ? half3(1.0, 0.5, 0.2) * 20.0 * saturate(rnd * 3.0) : 0);
+                        bandTau = 0;
+                    }
+                    else if (_Band == 1)
+                    {
+                        // infravermelho: estrelas velhas e frias dominam; poeira quente brilha no gás frio; a poeira quase não tapa
+                        if (gas) col = T < 3e4 ? half3(1.0, 0.35, 0.2) * 0.8 : 0;
+                        else if (bh) col *= 0.3;
+                        else col = hotStar ? col * 0.4 : half3(1.0, 0.6, 0.4) * 1.2;
+                        bandTau = 0.15;
+                    }
+                    else if (_Band == 3)
+                    {
+                        // ultravioleta: estrelas jovens e quentes; gás ionizado morno; a poeira tapa mais
+                        if (gas) col = (lt > 4.4 && lt < 5.9) ? half3(0.7, 0.5, 1.0) * 0.8 : 0;
+                        else if (bh) col = half3(0.6, 0.7, 1.0) * 20.0 * saturate(rnd * 3.0);
+                        else col = hotStar ? half3(0.6, 0.7, 1.0) * 3.0 : col * 0.08;
+                        bandTau = 2.5;
+                    }
+                    else
+                    {
+                        // raios X: gás com milhões de graus (supernovas, halo quente, choques de colisão) e buracos negros engolindo gás
+                        if (gas) col = T > 1e6 ? half3(0.5, 0.7, 1.0) * saturate(lt - 5.8) * 3.0 * dens : 0;
+                        else if (bh) col = half3(0.7, 0.8, 1.0) * 30.0 * saturate(rnd * 3.0);
+                        else col = 0;
+                        bandTau = 0;
+                    }
+                }
                 // poeira entre a estrela e o olho: apaga e avermelha (o azul é absorvido mais que o vermelho)
-                if (_DustOn > 0.5 && !gas && !dark && _Layer == 0)
+                if (_DustOn > 0.5 && !gas && !dark && _Layer == 0 && bandTau > 0)
                 {
                     float3 camObj = mul(unity_WorldToObject, float4(_WorldSpaceCameraPos, 1)).xyz;
-                    float tau = DustTau(p.xyz, camObj);
+                    float tau = DustTau(p.xyz, camObj) * bandTau;
                     col *= exp(-tau * half3(0.7, 1.0, 1.4));
                 }
                 o.col = col * (bright * dim);

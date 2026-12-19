@@ -53,6 +53,7 @@ namespace Gravity
                 if (All("sandbox")) { if (!SandboxTest()) code = 1; }
                 if (All("voxels")) VoxelTest();
                 if (All("buraco")) BlackHoleViewTest();
+                if (All("faixas")) BandTest();
             }
             catch (Exception e)
             {
@@ -505,6 +506,44 @@ namespace Gravity
                 app.TestRender(Path.Combine(_outDir, "buraco_negro_lado_sem_redshift.png"), 1600, 900, 0f, 6f, 4.5f, false);
                 app.TestBH.Redshift = true;
                 Log("fotos: buraco_negro_lado(_sem_painel, _sem_redshift), buraco_negro_cima");
+            }
+            finally
+            {
+                foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        /// <summary>Faixas do espectro: a colisão aos 600 milhões de anos e o buraco negro de perto em cada faixa.</summary>
+        static void BandTest()
+        {
+            var go = new GameObject("Teste faixas");
+            GravityApp app = null;
+            try
+            {
+                app = go.AddComponent<GravityApp>();
+                app.Init();
+                Loc.Lang = Loc.Pt;
+                app.Precision = 1;
+                app.LoadScenario(GravityApp.Scenario.Collision);
+                app.TestAdvanceTo(600);
+                Sync(app.Sim);
+                app.TestTab(1);
+                string[] names = { "radio", "infravermelho", "visivel", "ultravioleta", "raiosX" };
+                for (int b = 0; b < 5; b++)
+                {
+                    app.TestBand = b;
+                    app.TestRender(Path.Combine(_outDir, $"faixa_{b}_{names[b]}.png"), 1600, 900, 0f, 35f, 1.7f, b == 4);
+                }
+                app.Sim.Dispose();
+                app.LoadScenario(GravityApp.Scenario.BlackHole);
+                foreach (int b in new[] { 1, 4 })
+                {
+                    app.TestBand = b;
+                    app.TestRender(Path.Combine(_outDir, $"faixa_buraco_negro_{names[b]}.png"), 1600, 900, 0f, 6f, 4.5f, false);
+                }
+                app.TestBand = 2;
+                Log("fotos: faixa_0..4 da colisão e faixa_buraco_negro_infravermelho/raiosX");
             }
             finally
             {

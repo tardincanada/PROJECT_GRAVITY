@@ -17,6 +17,7 @@ namespace Gravity
         public bool Redshift = true;
         public bool Disk = true;
         public float Exposure = 1f;
+        public int Band = 2;
         public float TimeM;   // tempo em unidades de M (a turbulência do disco gira com ele)
 
         public void Init(Transform universe, Camera cam)
@@ -67,6 +68,7 @@ namespace Gravity
             _mat.SetFloat("_DiskOn", Disk ? 1f : 0f);
             _mat.SetFloat("_Time0", TimeM);
             _mat.SetFloat("_Exposure", Exposure);
+            _mat.SetInt("_Band", Band);
         }
     }
 }

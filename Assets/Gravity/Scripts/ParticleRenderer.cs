@@ -22,6 +22,7 @@ namespace Gravity
         public bool LogScale = true;
         public DustField Dust;
         public bool ShowDust = true;
+        public int Band = 2;   // 0 rádio, 1 infravermelho, 2 visível, 3 ultravioleta, 4 raios X
 
         public void Bind(NBodySim sim, LayerField layers)
         {
@@ -76,6 +77,7 @@ namespace Gravity
             _mat.SetFloat("_RangeMax", r.Max);
             _mat.SetFloat("_UToK", NBodySim.UToK);
             Dust?.Bind(_mat, ShowDust);
+            _mat.SetInt("_Band", Band);
         }
 
         void OnDestroy()

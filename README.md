@@ -78,6 +78,16 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - Redshift gravitacional e Doppler: 1 + z = u^t (1 + Ω·L), intensidade ∝ g⁴ e cor ∝ g·T (botão para comparar sem redshift).
 - Fundo de estrelas distantes distorcido pela lente. Grips aproximam e giram, como nos outros modos.
 
-## Próximos marcos
+## Marco 9: faixas do espectro
 
-9. Faixas do espectro, do infravermelho aos raios X.
+- Aba Camadas → Faixa do espectro (e também no modo buraco negro): rádio, infravermelho, visível, ultravioleta, raios X, em cores falsas fora do visível.
+- Rádio (21 cm): hidrogênio neutro frio; as estrelas somem; buracos negros engolindo gás brilham.
+- Infravermelho: estrelas velhas e poeira morna dominam; a poeira tapa ~7 vezes menos.
+- Ultravioleta: estrelas jovens e gás ionizado morno; a poeira tapa 2,5 vezes mais.
+- Raios X: gás acima de 1 milhão de K (supernovas, halo quente, choques de colisão) e buracos negros engolindo gás. No buraco negro de perto, só a parte quente de dentro do disco, com o Doppler bem marcado.
+
+## Ideias para depois
+
+- Meia resolução no modo voxels e no buraco negro de perto, para aliviar o Quest.
+- Passos de tempo mais baratos para o gás denso (o grupo de galáxias ainda anda devagar quando o gás se adensa).
+- Buraco negro girando (Kerr) no modo de perto.

@@ -15,6 +15,7 @@ namespace Gravity
         public void TestTab(int tab) => _tab = (Tab)tab;
         public bool TestVoxels { get => _voxelView; set => _voxelView = value; }
         public BlackHoleView TestBH => _bhView;
+        public int TestBand { get => _particles.Band; set { _particles.Band = value; _bhView.Band = value; } }
         public void TestTool(Tool t) => _tool = t;
 
         /// <summary>Avança até o tempo dado (Myr), com o passo escolhido como no jogo (Courant lido a cada 10 passos).</summary>
