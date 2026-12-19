@@ -446,29 +446,38 @@ namespace Gravity
             if (_paused) { _debt = 0f; _stepCredit = 0f; _effSpeed = Mathf.Lerp(_effSpeed, 0f, 0.2f); return; }
 
             // quantos passos a GPU pode dar neste quadro (pode ser menos de um: um passo a cada alguns quadros)
+            // Orçamento pelo custo, não pelo número de passos: um passo que fecha o passo grande (todos os corpos e a
+            // árvore reordenada) custa 1; um subpasso do meio (só os ativos) ~0,35. No máximo um passo completo por quadro:
+            // antes, vários caíam no mesmo quadro de vez em quando, o quadro passava do tempo e o Quest repetia a imagem
+            // anterior (a vista "pulava").
             _stepCredit = Mathf.Min(_stepCredit + _stepBudget, Mathf.Max(1f, _stepBudget));
             _debt += Speeds[_speedIndex] * frameDt;
             _dt = ChooseDt(_sim);
-            int want = Mathf.FloorToInt(_debt / _dt);
-            int n = Mathf.Min(want, Mathf.FloorToInt(_stepCredit));
-            if (n > 0)
+            float advanced = 0f;
+            int calls = 0;
+            bool fullDone = false;
+            while (calls < 256)
             {
-                _sim.Step(_dt, n);
-                _debt -= n * _dt;
-                _stepCredit -= n;
+                float next = _sim.NextAdvanceMyr;
+                if (_debt < next) break;
+                bool full = _sim.NextIsFull;
+                float cost = full ? 1f : 0.35f;
+                if (cost > _stepCredit || (full && fullDone)) break;
+                float d = _sim.AdvanceActive();
+                _debt -= d; advanced += d; _stepCredit -= cost; calls++;
+                if (full) fullDone = true;
             }
-            _debt = Mathf.Min(_debt, _dt * Mathf.Max(1f, _stepBudget));   // o que a GPU não alcança é descartado
-            _lastSteps = n;
+            _debt = Mathf.Min(_debt, _sim.NextAdvanceMyr * Mathf.Max(1f, _stepBudget) * 4f);   // o que a GPU não alcança é descartado
+            _lastSteps = calls;
 
             // ajuste do orçamento pelo tempo de quadro (VR: o óculos manda; monitor: limite de 90 quadros)
             float targetMs = 1000f / RefreshRate();
-            bool limited = want > n;
-            if (_frameMsAvg > targetMs * 1.25f) _stepBudget = Mathf.Max(0.05f, _stepBudget * 0.97f);
-            else if (limited && _frameMsAvg < targetMs * 1.05f) _stepBudget = Mathf.Min(64f, _stepBudget * 1.01f + 0.002f);
+            bool limited = _debt >= _sim.NextAdvanceMyr;
+            if (_frameMsAvg > targetMs * 1.15f) _stepBudget = Mathf.Max(0.05f, _stepBudget * 0.95f);
+            else if (limited && _frameMsAvg < targetMs * 1.02f) _stepBudget = Mathf.Min(64f, _stepBudget * 1.01f + 0.002f);
 
-            _effSpeed = Mathf.Lerp(_effSpeed, n * _dt / frameDt, 0.05f);
+            _effSpeed = Mathf.Lerp(_effSpeed, advanced / frameDt, 0.05f);
         }
-
         /// <summary>Recalcula a camada escolhida (valores por corpo na GPU) e passa as faixas ao desenho.</summary>
         void UpdateLayer()
         {

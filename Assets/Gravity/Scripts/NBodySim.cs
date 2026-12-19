@@ -366,6 +366,9 @@ namespace Gravity
         /// <summary>Quanto tempo o próximo AdvanceActive avança (Myr).</summary>
         public float NextAdvanceMyr => DtMax / (1 << KAllowed);
 
+        /// <summary>O próximo AdvanceActive fecha o passo grande: todos os corpos calculam forças e a árvore é reordenada (caro).</summary>
+        public bool NextIsFull => _sub + (1 << (K - KAllowed)) >= (1 << K);
+
         void SetBlock(int sub)
         {
             foreach (var cs in new[] { _cs, _gas })
