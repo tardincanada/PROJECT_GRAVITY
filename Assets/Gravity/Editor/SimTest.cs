@@ -597,6 +597,7 @@ namespace Gravity
                 app.Init();
                 Loc.Lang = Loc.Pt;
                 app.Precision = 0;
+                app.Seed = int.TryParse(Environment.GetEnvironmentVariable("GRAVITY_TEST_SEED"), out int sd) ? sd : 0;
                 var sw = Stopwatch.StartNew();
                 app.LoadScenario(GravityApp.Scenario.CosmicWeb);
                 Log($"teia: {app.Sim.Active} corpos, montada em {sw.Elapsed.TotalSeconds:0.0} s; começo {Cosmology.TStart:0} milhões de anos após o Big Bang, hoje = {Cosmology.T0:0}");
@@ -606,7 +607,7 @@ namespace Gravity
                     sw.Restart();
                     app.TestAdvanceTo(Math.Max(0, t));
                     Sync(app.Sim);
-                    app.TestRender(Path.Combine(_outDir, $"teia_z{z:0}.png"), 1600, 900, 20f, 25f, 16f, z == 0f);
+                    app.TestRender(Path.Combine(_outDir, $"teia_s{app.Seed}_z{z:0}.png"), 1600, 900, 20f, 25f, 16f, z == 0f);
                     Log($"teia z={z}: {sw.Elapsed.TotalSeconds:0} s, {app.Sim.Steps} subpassos");
                 }
                 app.TestVoxels = true;

@@ -216,6 +216,7 @@ namespace Gravity
             _sim = null;
             _error = null;
             _bhView.gameObject.SetActive(sc == Scenario.BlackHole);
+            _spawnSeed = 1000 + Seed * 100003;
             if (sc == Scenario.BlackHole)
             {
                 // modo próprio: sem simulação de corpos; só o traçado de raios em volta do buraco negro
@@ -226,7 +227,7 @@ namespace Gravity
             try
             {
                 _precision = Mathf.Clamp(_precision, 0, Precisions.Length - 1);
-                _sim = BuildScenario(sc, Precisions[_precision], Softenings[_precision]);
+                _sim = BuildScenario(sc, Precisions[_precision], Softenings[_precision], Seed);
                 _content.localScale = Vector3.one;
                 LayerField.DensityRangeScale = 1f;
                 if (sc == Scenario.CosmicWeb)
@@ -273,7 +274,10 @@ namespace Gravity
         }
 
         /// <summary>Monta as condições iniciais de um cenário com n corpos (também usado pelos testes).</summary>
-        public static NBodySim BuildScenario(Scenario sc, int n, float softening)
+        /// <summary>Semente do sorteio dos cenários (0 = a versão de sempre). Mesma semente, mesmo começo; outra semente, outro universo.</summary>
+        public int Seed;
+
+        public static NBodySim BuildScenario(Scenario sc, int n, float softening, int seed = 0)
         {
             var b = new Bodies();
             var gas = GasParams.Default(1.5f);
@@ -287,20 +291,20 @@ namespace Gravity
             }
             if (sc == Scenario.Isolated)
             {
-                GalaxyBuilder.Add(GalaxySpec.MilkyWayLike(n, 11), b);
+                GalaxyBuilder.Add(GalaxySpec.MilkyWayLike(n, 11 + seed * 1009), b);
             }
             else if (sc == Scenario.Primordial)
             {
                 // nuvem de 500 mil anos-luz: células maiores para o gás rarefeito de fora
                 gas = GasParams.Default(4f);
                 gas.HMin = 0.4f; gas.MaxR = 4; gas.HMax = 8f;   // gás de fora rarefeito: h grande, busca mais larga; h mínimo de mil anos-luz até existir formação de estrelas (marco 3)
-                GalaxyBuilder.Add(GalaxySpec.PrimordialCloud(n, 5), b);
+                GalaxyBuilder.Add(GalaxySpec.PrimordialCloud(n, 5 + seed * 1009), b);
             }
             else if (sc == Scenario.CosmicWeb)
             {
                 // grade de 64³ (≈137 mil corpos) ou 128³ (≈1,1 milhão) dentro da esfera; amolecimento físico ~1/40 do espaçamento
                 int grid = n >= 1000000 ? 128 : 64;
-                Cosmology.Build(b, grid, 6500f, 2024);
+                Cosmology.Build(b, grid, 6500f, 2024 + seed * 7919);
                 float spacingStart = 2f * Cosmology.RadiusToday / grid * Cosmology.AStart;
                 return b.Build(Mathf.Max(softening, spacingStart * 0.6f), gas);
             }
@@ -308,7 +312,7 @@ namespace Gravity
             {
                 // grupo de 12 galáxias de tamanhos diferentes, espalhadas numa região de 8 milhões de anos-luz, quase
                 // em equilíbrio (razão virial 0,5): o grupo encolhe devagar e as galáxias se encontram e se fundem
-                var rnd = new System.Random(77);
+                var rnd = new System.Random(77 + seed * 104729);
                 const int count = 12;
                 const float R = 4000f;
                 var specs = new List<GalaxySpec>();
@@ -317,7 +321,7 @@ namespace Gravity
                 for (int i = 0; i < count; i++)
                 {
                     float f = Mathf.Exp(Mathf.Lerp(Mathf.Log(0.3f), Mathf.Log(1.5f), (float)rnd.NextDouble()));
-                    var g = GalaxySpec.Scaled(GalaxySpec.MilkyWayLike(n / count, 100 + i), f);
+                    var g = GalaxySpec.Scaled(GalaxySpec.MilkyWayLike(n / count, 100 + i + seed * 1009), f);
                     Vector3 p;
                     int tries = 0;
                     do
@@ -351,10 +355,13 @@ namespace Gravity
             }
             else
             {
-                var g1 = GalaxySpec.MilkyWayLike(n / 2, 21);
-                var g2 = GalaxySpec.MilkyWayLike(n / 2, 37);
+                var g1 = GalaxySpec.MilkyWayLike(n / 2, 21 + seed * 1009);
+                var g2 = GalaxySpec.MilkyWayLike(n / 2, 37 + seed * 1009);
+                // com semente, a órbita e as inclinações também mudam (passagem de 20 a 70 mil anos-luz, inclinações ±30°)
+                var orbit = new System.Random(991 + seed * 7);
+                float jitter = seed == 0 ? 0f : 1f;
                 // órbita quase parabólica, com passagem a ~40 mil anos-luz (no plano x-z)
-                float M = g1.TotalMass + g2.TotalMass, d = 400f, rp = 40f;
+                float M = g1.TotalMass + g2.TotalMass, d = 400f, rp = 40f + jitter * ((float)orbit.NextDouble() * 50f - 20f);
                 float vesc = Mathf.Sqrt(2f * Units.G * M / d), v = 0.95f * vesc;
                 float vt = Mathf.Sqrt(2f * Units.G * M * rp) / d;
                 float vr = -Mathf.Sqrt(Mathf.Max(0f, v * v - vt * vt));
@@ -363,8 +370,8 @@ namespace Gravity
                 g1.Position = -rel * f1; g1.Velocity = -relV * f1;
                 g2.Position = rel * f2; g2.Velocity = relV * f2;
                 // momento angular da órbita aponta para -y: a primeira gira junto (prógrada), a segunda inclinada
-                g1.SpinAxis = Quaternion.Euler(20f, 0f, 0f) * Vector3.down;
-                g2.SpinAxis = Quaternion.Euler(0f, 0f, 70f) * Vector3.down;
+                g1.SpinAxis = Quaternion.Euler(20f + jitter * ((float)orbit.NextDouble() * 60f - 30f), jitter * (float)orbit.NextDouble() * 360f, 0f) * Vector3.down;
+                g2.SpinAxis = Quaternion.Euler(jitter * ((float)orbit.NextDouble() * 60f - 30f), jitter * (float)orbit.NextDouble() * 360f, 70f + jitter * ((float)orbit.NextDouble() * 60f - 30f)) * Vector3.down;
                 GalaxyBuilder.Add(g1, b);
                 GalaxyBuilder.Add(g2, b);
             }

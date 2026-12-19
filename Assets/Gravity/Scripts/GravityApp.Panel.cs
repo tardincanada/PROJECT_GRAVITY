@@ -230,6 +230,13 @@ namespace Gravity
             if (p.Button(new Rect(x, y, hw, 9), Loc.T("Recomeçar", "Restart"), false, 2.8f)) LoadScenario(_scenario);
             if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("Centralizar", "Recenter"), false, 2.8f)) ResetView();
             y += 11f;
+            // semente: o mesmo número repete o mesmo começo; "Nova" sorteia outro universo
+            float sw4 = (w - 3 * 2f) / 4f;
+            p.Text(new Rect(x, y, sw4 * 1.6f, 8), Loc.F(Loc.T("Semente {0}", "Seed {0}"), Seed), 2.6f, UiPanel.TextCol);
+            if (p.Button(new Rect(x + sw4 * 1.6f + 2f, y, sw4 * 0.7f, 8), "-", false, 4f)) { Seed = Mathf.Max(0, Seed - 1); LoadScenario(_scenario); }
+            if (p.Button(new Rect(x + sw4 * 2.3f + 4f, y, sw4 * 0.7f, 8), "+", false, 4f)) { Seed++; LoadScenario(_scenario); }
+            if (p.Button(new Rect(x + sw4 * 3f + 6f, y, sw4, 8), Loc.T("Nova", "New"), false, 2.8f)) { Seed = UnityEngine.Random.Range(1, 100000); LoadScenario(_scenario); }
+            y += 10f;
             if (_scenario == Scenario.Primordial)
                 p.Text(new Rect(x, y, w, 4.5f), Loc.T("Hidrogênio 75%, hélio 25%, lítio em traços", "Hydrogen 75%, helium 25%, traces of lithium"), 2.5f, UiPanel.TextDim);
             y += 5f;
