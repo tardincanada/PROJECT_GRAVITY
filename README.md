@@ -71,7 +71,13 @@ Unidades: mil anos-luz (kly), milhões de anos (Myr), 10^10 massas solares; G = 
 - Ray marching no próprio VR: pula blocos vazios de uma vez e para quando o raio fica opaco (~30 ms por quadro de 1600×900 na RTX 4080, incluindo a leitura do quadro no teste).
 - Natural: luz das estrelas, brilho rosado do gás e poeira (massa de metais) que apaga e avermelha; camadas: cor da barra da camada e opacidade pela densidade. Brilho e opacidade ajustáveis no painel.
 
+## Marco 8: buraco negro de perto
+
+- Painel → Modo → "Buraco negro": traçado de raios por pixel na geometria de Schwarzschild (d²u/dφ² = 3u² − u, RK4), em volta do jogador (VR e monitor).
+- Sombra do horizonte (2 M), anel de fótons (3 M), disco de acreção fino de 6 M a 20 M com temperatura de disco fino; a parte de trás do disco aparece por cima e por baixo da sombra (lente).
+- Redshift gravitacional e Doppler: 1 + z = u^t (1 + Ω·L), intensidade ∝ g⁴ e cor ∝ g·T (botão para comparar sem redshift).
+- Fundo de estrelas distantes distorcido pela lente. Grips aproximam e giram, como nos outros modos.
+
 ## Próximos marcos
 
-8. Modo buraco negro de perto: lente gravitacional sobre estrelas de fundo, disco de acreção, horizonte de eventos, redshift gravitacional e Doppler.
 9. Faixas do espectro, do infravermelho aos raios X.

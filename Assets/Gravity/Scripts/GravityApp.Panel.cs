@@ -146,9 +146,13 @@ namespace Gravity
             // ---- tempo (sempre visível) ----
             p.Text(new Rect(x, y, w, 5), Loc.T("Tempo decorrido", "Elapsed time"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            p.Text(new Rect(x, y, w, 7), _sim != null ? Loc.Time(_sim.TimeMyr) : "-", 4.6f, UiPanel.TextCol);
+            string timeText = _sim != null ? Loc.Time(_sim.TimeMyr)
+                : _scenario == Scenario.BlackHole ? Loc.F(Loc.T("{0:N0} M de tempo (GM/c³)", "{0:N0} M of time (GM/c³)"), _bhView.TimeM) : "-";
+            p.Text(new Rect(x, y, w, 7), timeText, 4.6f, UiPanel.TextCol);
             y += 8.5f;
-            string speed = _paused ? Loc.T("Pausado", "Paused") : Loc.Speed(Speeds[_speedIndex]);
+            string speed = _paused ? Loc.T("Pausado", "Paused")
+                : _scenario == Scenario.BlackHole ? Loc.F(Loc.T("Ritmo do disco: ×{0:0.##}", "Disk pace: ×{0:0.##}"), Speeds[_speedIndex] / Speeds[NormalSpeed])
+                : Loc.Speed(Speeds[_speedIndex]);
             p.Text(new Rect(x, y, w, 5), speed, 3f, UiPanel.TextCol);
             y += 5f;
             bool slow = !_paused && _sim != null && _effSpeed < Speeds[_speedIndex] * 0.85f && Time.frameCount > 30;
@@ -195,11 +199,14 @@ namespace Gravity
 
         float DrawSimulationTab(UiPanel p, float x, float w, float y, float hw, float tw)
         {
-            p.Text(new Rect(x, y, w, 5), Loc.T("Escala (diâmetro da esfera)", "Scale (sphere diameter)"), 3f, UiPanel.TextDim);
+            p.Text(new Rect(x, y, w, 5), Loc.T("Modo", "Mode"), 3f, UiPanel.TextDim);
             y += 5.5f;
-            if (p.Button(new Rect(x, y, hw, 9), Loc.T("1 milhão de anos-luz", "1 million light-years"), !LargeMode, 2.4f) && LargeMode) LoadScenario(Scenario.Collision);
-            if (p.Button(new Rect(x + hw + 2f, y, hw, 9), Loc.T("50 milhões de anos-luz", "50 million light-years"), LargeMode, 2.4f) && !LargeMode) { _precision = 0; LoadScenario(Scenario.Cluster); }
+            bool bhMode = _scenario == Scenario.BlackHole;
+            if (p.Button(new Rect(x, y, tw, 9), Loc.T("1 milhão a.l.", "1 million ly"), !LargeMode && !bhMode, 2.3f) && (LargeMode || bhMode)) LoadScenario(Scenario.Collision);
+            if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("50 milhões a.l.", "50 million ly"), LargeMode, 2.3f) && !LargeMode) { _precision = 0; LoadScenario(Scenario.Cluster); }
+            if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Buraco negro", "Black hole"), bhMode, 2.3f) && !bhMode) LoadScenario(Scenario.BlackHole);
             y += 11f;
+            if (bhMode) return DrawBlackHoleControls(p, x, w, y, hw, tw);
             p.Text(new Rect(x, y, w, 5), Loc.T("Cenário", "Scenario"), 3f, UiPanel.TextDim);
             y += 5.5f;
             if (!LargeMode)
@@ -318,6 +325,37 @@ namespace Gravity
             else if (layer == Layer.Speed)
                 p.Text(new Rect(x, y, w, 4.5f), Loc.T("Em relação ao centro da simulação", "Relative to the simulation center"), 2.4f, UiPanel.TextDim);
             return y + 6f;
+        }
+
+        float DrawBlackHoleControls(UiPanel p, float x, float w, float y, float hw, float tw)
+        {
+            p.Text(new Rect(x, y, w, 5), Loc.T("Buraco negro de perto (Schwarzschild)", "Black hole up close (Schwarzschild)"), 3f, UiPanel.TextDim);
+            y += 5.5f;
+            if (p.Button(new Rect(x, y, tw, 9), Loc.T("Disco", "Disk"), _bhView.Disk, 2.7f)) _bhView.Disk = !_bhView.Disk;
+            if (p.Button(new Rect(x + tw + 2f, y, tw, 9), Loc.T("Redshift", "Redshift"), _bhView.Redshift, 2.7f)) _bhView.Redshift = !_bhView.Redshift;
+            if (p.Button(new Rect(x + 2 * (tw + 2f), y, tw, 9), Loc.T("Centralizar", "Recenter"), false, 2.7f)) ResetView();
+            y += 11f;
+            float qw = (w - 3 * 2f) / 4f;
+            p.Text(new Rect(x, y, qw * 2, 8), Loc.T("Exposição", "Exposure"), 2.6f, UiPanel.TextDim);
+            if (p.Button(new Rect(x + qw * 2 + 4f, y, qw, 8), "-", false, 4f)) _bhView.Exposure /= 1.5f;
+            if (p.Button(new Rect(x + qw * 3 + 6f, y, qw, 8), "+", false, 4f)) _bhView.Exposure *= 1.5f;
+            y += 10f;
+            float dist = _universe.InverseTransformPoint(_cam.transform.position).magnitude;
+            p.Text(new Rect(x, y, w, 4.5f), Loc.F(Loc.T("Você está a {0:0.0} M do centro (horizonte: 2 M)", "You are {0:0.0} M from the center (horizon: 2 M)"), dist), 2.5f, UiPanel.Accent);
+            y += 5f;
+            string[] info =
+            {
+                Loc.T("Sombra escura: a luz que entra no horizonte não sai", "Dark shadow: light entering the horizon never leaves"),
+                Loc.T("Anel fino: luz que deu voltas na esfera de fótons (3 M)", "Thin ring: light that circled the photon sphere (3 M)"),
+                Loc.T("Disco de 6 M a 20 M; o lado que vem até você é mais claro", "Disk from 6 M to 20 M; the side coming at you is brighter"),
+                Loc.T("e mais azul (Doppler); perto do horizonte, mais vermelho", "and bluer (Doppler); near the horizon, redder"),
+                Loc.T("Estrelas do fundo aparecem distorcidas (lente)", "Background stars look distorted (lensing)"),
+            };
+            foreach (var s in info) { p.Text(new Rect(x, y, w, 4.5f), s, 2.3f, UiPanel.TextDim); y += 4.6f; }
+            y += 3f;
+            if (p.Button(new Rect(x, y, hw, 8), "Português", Loc.Lang == Loc.Pt, 2.8f)) Loc.Lang = Loc.Pt;
+            if (p.Button(new Rect(x + hw + 2f, y, hw, 8), "English", Loc.Lang == Loc.En, 2.8f)) Loc.Lang = Loc.En;
+            return y + 10f;
         }
 
         static string FormatSolarMass(float m)

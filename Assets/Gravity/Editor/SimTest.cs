@@ -52,6 +52,7 @@ namespace Gravity
                 if (All("grupo")) ClusterTest();
                 if (All("sandbox")) { if (!SandboxTest()) code = 1; }
                 if (All("voxels")) VoxelTest();
+                if (All("buraco")) BlackHoleViewTest();
             }
             catch (Exception e)
             {
@@ -476,6 +477,37 @@ namespace Gravity
             finally
             {
                 app?.Sim?.Dispose();
+                foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
+                if (go != null) UnityEngine.Object.DestroyImmediate(go);
+            }
+        }
+
+        /// <summary>Buraco negro de perto: fotos de quase de lado e de cima, com e sem redshift, e tempo de quadro.</summary>
+        static void BlackHoleViewTest()
+        {
+            var go = new GameObject("Teste buraco negro");
+            GravityApp app = null;
+            try
+            {
+                app = go.AddComponent<GravityApp>();
+                app.Init();
+                Loc.Lang = Loc.Pt;
+                app.LoadScenario(GravityApp.Scenario.BlackHole);
+                app.TestTab(0);
+                var sw = Stopwatch.StartNew();
+                app.TestRender(Path.Combine(_outDir, "buraco_negro_lado.png"), 1600, 900, 0f, 6f, 4.5f, true);
+                Log($"buraco negro: primeira foto em {sw.Elapsed.TotalMilliseconds:0} ms");
+                sw.Restart();
+                for (int i = 0; i < 5; i++) app.TestRender(Path.Combine(_outDir, "buraco_negro_lado_sem_painel.png"), 1600, 900, 0f, 6f, 4.5f, false);
+                Log($"buraco negro: {sw.Elapsed.TotalMilliseconds / 5:0} ms por foto 1600×900 (com leitura)");
+                app.TestRender(Path.Combine(_outDir, "buraco_negro_cima.png"), 1600, 900, 0f, 70f, 4.5f, false);
+                app.TestBH.Redshift = false;
+                app.TestRender(Path.Combine(_outDir, "buraco_negro_lado_sem_redshift.png"), 1600, 900, 0f, 6f, 4.5f, false);
+                app.TestBH.Redshift = true;
+                Log("fotos: buraco_negro_lado(_sem_painel, _sem_redshift), buraco_negro_cima");
+            }
+            finally
+            {
                 foreach (var cam in UnityEngine.Object.FindObjectsByType<Camera>(FindObjectsSortMode.None)) UnityEngine.Object.DestroyImmediate(cam.transform.root.gameObject);
                 if (go != null) UnityEngine.Object.DestroyImmediate(go);
             }

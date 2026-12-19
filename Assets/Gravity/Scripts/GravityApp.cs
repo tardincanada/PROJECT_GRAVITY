@@ -12,7 +12,7 @@ namespace Gravity
     /// </summary>
     public partial class GravityApp : MonoBehaviour
     {
-        public enum Scenario { Isolated, Collision, Primordial, Cluster, Sandbox, SandboxLarge }
+        public enum Scenario { Isolated, Collision, Primordial, Cluster, Sandbox, SandboxLarge, BlackHole }
 
         // ---------- Configuração ----------
 
@@ -44,6 +44,7 @@ namespace Gravity
         LayerField _layers;
         DustField _dust;
         VoxelField _voxels;
+        BlackHoleView _bhView;
         bool _voxelView;
         float _dt = Dt;
         ParticleRenderer _particles;
@@ -88,6 +89,10 @@ namespace Gravity
             BuildHandMarkers();
             BuildPanel();
             BuildSandboxVisuals();
+            var bhGo = new GameObject("Buraco negro de perto");
+            _bhView = bhGo.AddComponent<BlackHoleView>();
+            _bhView.Init(_universe, _cam);
+            bhGo.SetActive(false);
             if (NBodySim.Supported) { _layers = new LayerField(); _dust = new DustField(); _particles.Dust = _dust; _voxels = new VoxelField(_universe); }
             if (!NBodySim.Supported) _error = Loc.T("Esta placa de vídeo não roda compute shaders.", "This graphics card cannot run compute shaders.");
             else LoadScenario(_scenario);
@@ -204,6 +209,14 @@ namespace Gravity
             _sim?.Dispose();
             _sim = null;
             _error = null;
+            _bhView.gameObject.SetActive(sc == Scenario.BlackHole);
+            if (sc == Scenario.BlackHole)
+            {
+                // modo próprio: sem simulação de corpos; só o traçado de raios em volta do buraco negro
+                _boundary.localScale = Vector3.one;
+                ResetView();
+                return;
+            }
             try
             {
                 _precision = Mathf.Clamp(_precision, 0, Precisions.Length - 1);
@@ -336,7 +349,7 @@ namespace Gravity
         /// <summary>Escala e posição iniciais do universo (metros por mil anos-luz).</summary>
         void ResetView()
         {
-            float scale = _scenario == Scenario.Isolated ? 0.01f : _scenario == Scenario.Primordial ? 0.006f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 0.00025f : 0.004f;
+            float scale = _scenario == Scenario.BlackHole ? 0.15f : _scenario == Scenario.Isolated ? 0.01f : _scenario == Scenario.Primordial ? 0.006f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 0.00025f : 0.004f;
             _universe.localScale = Vector3.one * scale;
             _universe.rotation = Quaternion.identity;
             if (_vr)
@@ -350,8 +363,8 @@ namespace Gravity
             else
             {
                 _universe.position = Vector3.zero;
-                _camDist = _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 2.6f : 1.7f;
-                _yaw = 0f; _pitch = 25f;
+                _camDist = _scenario == Scenario.BlackHole ? 4.5f : _scenario == Scenario.Isolated ? 1.3f : _scenario == Scenario.Primordial ? 2.2f : (_scenario == Scenario.Cluster || _scenario == Scenario.SandboxLarge) ? 2.6f : 1.7f;
+                _yaw = 0f; _pitch = _scenario == Scenario.BlackHole ? 6f : 25f;
             }
         }
 
@@ -375,8 +388,14 @@ namespace Gravity
 
             AdvanceSimulation(Time.unscaledDeltaTime);
             UpdateLayer();
+            if (_scenario == Scenario.BlackHole)
+            {
+                _bhView.UpdateView(Time.unscaledDeltaTime, _paused ? 0f : Speeds[_speedIndex] / Speeds[NormalSpeed]);
+                _boundary.gameObject.SetActive(false);
+                _particles.gameObject.SetActive(false);
+            }
             if (_sim != null && Time.frameCount % 30 == 0) _sim.RequestBlackHoleInfo();
-            _boundary.gameObject.SetActive(_showBoundary);
+            _boundary.gameObject.SetActive(_showBoundary && _scenario != Scenario.BlackHole);
             PlacePanel();
             DrawPanel();
             LimitFrameRate();

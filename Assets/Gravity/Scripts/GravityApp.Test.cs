@@ -14,6 +14,7 @@ namespace Gravity
         public bool TestDust { get => _particles.ShowDust; set => _particles.ShowDust = value; }
         public void TestTab(int tab) => _tab = (Tab)tab;
         public bool TestVoxels { get => _voxelView; set => _voxelView = value; }
+        public BlackHoleView TestBH => _bhView;
         public void TestTool(Tool t) => _tool = t;
 
         /// <summary>Avança até o tempo dado (Myr), com o passo escolhido como no jogo (Courant lido a cada 10 passos).</summary>
@@ -50,7 +51,8 @@ namespace Gravity
             _cam.transform.localRotation = rot;
             _cam.transform.localPosition = _universe.position - rot * Vector3.forward * _camDist;
             UpdateLayer();
-            _boundary.gameObject.SetActive(_showBoundary);
+            _boundary.gameObject.SetActive(_showBoundary && _scenario != Scenario.BlackHole);
+            if (_scenario == Scenario.BlackHole) { _bhView.UpdateView(0f, 0f); _particles.gameObject.SetActive(false); }
             _panelVisible = panel;
             _panel.PointerValid = false;
             PlacePanel();
